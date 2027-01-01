@@ -65,7 +65,7 @@ class HomeGestureController(
         }
     }
 
-    fun onTouchEvent(event: MotionEvent) {
+    fun onTouchEvent(event: MotionEvent, navigationAllowed: Boolean = true) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 down = true
@@ -91,12 +91,12 @@ class HomeGestureController(
             MotionEvent.ACTION_UP -> {
                 if (!down) return
                 down = false
-                handleUp(event)
+                handleUp(event, navigationAllowed)
             }
         }
     }
 
-    private fun handleUp(event: MotionEvent) {
+    private fun handleUp(event: MotionEvent, navigationAllowed: Boolean) {
         if (!prefs.isGestureEnabled()) return
         val now = SystemClock.uptimeMillis()
         val duration = now - downAt
@@ -106,7 +106,7 @@ class HomeGestureController(
 
         // Two-finger swipe up -> delete current video.
         if (pointers >= 2) {
-            if (prefs.isDeleteGestureEnabled() &&
+            if (navigationAllowed && prefs.isDeleteGestureEnabled() &&
                 duration in 0..1000 &&
                 dy <= -120f &&
                 abs(dy) >= abs(dx) * 1.2f
@@ -119,11 +119,11 @@ class HomeGestureController(
 
         // Double tap -> open playlist. Be generous: a slower double tap (up to 650 ms between
         // taps) and slight finger movement should still work on the first attempt.
-        if (abs(dx) < 60f && abs(dy) < 60f && duration < 400L) {
+        if (abs(dx) < 80f && abs(dy) < 80f && duration < 450L) {
             if (lastTapAt != 0L &&
-                now - lastTapAt <= 650L &&
-                abs(event.x - lastTapX) < 150f &&
-                abs(event.y - lastTapY) < 150f
+                now - lastTapAt <= 850L &&
+                abs(event.x - lastTapX) < 200f &&
+                abs(event.y - lastTapY) < 200f
             ) {
                 lastTapAt = 0L
                 if (prefs.isDoubleTapEnabled()) {
@@ -139,7 +139,7 @@ class HomeGestureController(
 
         // Single finger swipe up / down -> next / previous.
         lastTapAt = 0L
-        if (prefs.isSwipeSwitchEnabled() &&
+        if (navigationAllowed && prefs.isSwipeSwitchEnabled() &&
             duration in 0..1000 &&
             abs(dy) >= 120f &&
             abs(dy) >= abs(dx) * 1.2f

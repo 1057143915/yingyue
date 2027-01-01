@@ -1174,10 +1174,17 @@ class UndeadWallpaperService : WallpaperService() {
             // the Android OS accidentally forwards to us anyway.
             // Most likely needed too for VIVO and CHINESE phones.
             if (!isCurrentlyListeningForTouch || event == null) return
-            if (isRecentsSuspended()) return
+            val zoom = currentZoom
+            val inRecents = zoom >= 0.55f && zoom < 0.98f
+            if (inRecents) return
+            val suspended = isRecentsSuspended()
+            val returningTransition = returningHome && zoom < 0.55f
+            if (suspended && !returningTransition) return
 
             try {
-                homeGestureController.onTouchEvent(event)
+                // During the return-to-home zoom animation only double-tap is allowed;
+                // swipe next/prev and two-finger delete stay blocked until zoom settles.
+                homeGestureController.onTouchEvent(event, navigationAllowed = !suspended)
             } catch (_: Throwable) {
             }
             gestureManager.onTouchEvent(event)

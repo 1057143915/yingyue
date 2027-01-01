@@ -390,7 +390,7 @@ class MainActivity : AppCompatActivity() {
             allDoneByFolder[key] = (allDoneByFolder[key] ?: true) && row.isFinished
         }
         val allDone = allRows.isNotEmpty() && allRows.all { it.isFinished }
-        val allLabel = "全部 (${allRows.size}${if (allDone) " ✓" else ""})"
+        val allLabel = "全部 (${allRows.size}${if (allDone) " ✅" else ""})"
         val allChip = AppUtils.makeChip(this, allLabel, folderFilter == null)
         allChip.setOnClickListener {
             folderFilter = null
@@ -404,7 +404,8 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(allChip)
 
-        val sorted = counts.entries.sortedBy { File(it.key).name.lowercase(Locale.ROOT) }
+        // Keep folder chips in the same order as the playlist (playback order), not alphabetical.
+        val sorted = counts.entries
         val hiddenCompleted = if (hideCompletedFolders) {
             sorted.filter { allDoneByFolder[it.key] == true }.map { it.key }.toHashSet()
         } else emptySet()
@@ -415,7 +416,7 @@ class MainActivity : AppCompatActivity() {
             val name = if (path.isEmpty()) "(未知目录)" else File(path).name.ifEmpty { path }
             val done = allDoneByFolder[path] == true
             if (hideCompletedFolders && done) continue
-            val label = "$name ($count${if (done) " ✓" else ""})"
+            val label = "$name ($count${if (done) " ✅" else ""})"
             val chip = AppUtils.makeChip(this, label, folderFilter == path)
             chip.tag = path
             chip.setOnClickListener {
