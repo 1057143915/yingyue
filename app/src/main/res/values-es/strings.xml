@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">影跃</string>
+    <string name="action_settings">Acerca de</string>
+    <string name="action_battery_optimization">Optimización de Batería</string>
+    <string name="action_faq">Ayuda / FAQ</string>
+
+    <!-- Strings used for fragments for navigation -->
+    <string name="first_fragment_label">Undead Wallpaper</string>
+    <string name="second_fragment_label">Acerca de</string>
+    <string name="previous">Anterior</string>
+
+    <!-- UI Strings -->
+    <string name="pick_video">Seleccionar Video</string>
+    <string name="playback_mode_setting">Modo de Reproducción</string>
+    <string name="recent_files">Lista de reproducción</string>
+    <string name="playlist_instructions">Mantén presionado para reordenar. Desliza a la izquierda o derecha para remover.</string>
+    <string name="playlist_instructions_empty">La tumba está vacía. Toca para añadir un video.</string>
+    <string name="error_cannot_remove_last_video">No se puede remover el último video en la lista de reproducción.</string>
+    <string name="wallpaper_description">Un fondo de pantalla animado que reproduce video.</string>
+    <string name="activating_wallpaper_message">Activando fondo de pantalla…</string>
+    <string name="select_video_first_message">Por favor, selecciona un video primero</string>
+
+    <string name="profile_image_content_description">Foto de perfil del desarrollador</string>
+    <string name="github_profile_text"><![CDATA[<a href="https://github.com/maocide/">GitHub: maocide</a>]]></string>
+    <string name="license_text"><![CDATA[<a href="https://www.gnu.org/licenses/gpl-3.0.en.html">Licencia: GNU GPL v3.0</a>]]></string>
+
+    <!-- About Page Strings -->
+    <string name="about_header_story">La Historia Detrás del Nombre</string>
+    <string name="about_story_content">Esto no es solo un ingenioso juego de palabras con fondo de pantalla <b>vivo</b> (animado). El nombre <b>UndeadWallpaper</b> es personal. Después de una larga y forzada pausa de la programación, este proyecto fue la primera señal de vida—el momento en que una pasión que estaba enterrada regresó con fuerza a la superficie. Esta aplicación no solo está <b>viva</b>; es el símbolo de un desarrollador que regresa de entre los muertos. Es <b>no muerto</b>, porque algunas cosas son simplemente demasiado tercas para morir.</string>
+    <string name="about_header_features">Lo que Hace</string>
+    <string name="about_feature_loops">• Bucles Perfectos: Convierte cualquier video de tu teléfono en un fondo de pantalla animado, fluido y sin interrupciones.</string>
+    <string name="about_feature_freedom">• Libertad Total: Sin anuncios, sin compras dentro de la aplicación, sin tonterías. Nunca.</string>
+    <string name="about_feature_control">• Tú Tienes el Control: Realiza un seguimiento de tus videos recientes para cambios rápidos y bucles fluidos.</string>
+    <string name="playback_mode_loop">Repetir Uno</string>
+    <string name="playback_mode_oneshot">Una Sola Vez</string>
+    <string name="playback_mode_loop_all">Repetir Todos</string>
+    <string name="playback_mode_shuffle">Aleatorio</string>
+    <string name="scaling_mode">Modo de Escalado</string>
+    <string name="scaling_mode_fit">Ajustar</string>
+    <string name="scaling_mode_fill">Rellenar</string>
+    <string name="scaling_mode_stretch">Estirar</string>
+    <string name="advanced">Avanzado</string>
+    <string name="horizontal_position">Posición Horizontal</string>
+    <string name="vertical_position">Posición Vertical</string>
+    <string name="zoom">Acercar</string>
+    <string name="brightness">Brillo</string>
+    <string name="contrast">Contraste</string>
+    <string name="saturation">Saturación</string>
+    <string name="temperature">Temperatura</string>
+    <string name="tint">Matiz</string>
+    <string name="hue">Tono</string>
+    <string name="reset">Restablecer</string>
+    <string name="reset_all">Restablecer todo</string>
+    <string name="rotation">Rotación</string>
+
+    <!-- Error and Warning Messages -->
+    <string name="error_permission_failed">No se pudo obtener el permiso para el archivo seleccionado.</string>
+    <string name="warning_4k_video">Advertencia: los videos en 4K pueden causar cierres inesperados o lentitud en algunos dispositivos.</string>
+    <string name="error_copy_failed">No se pudo copiar el archivo de video.</string>
+    <string name="error_cannot_play_video">No se puede reproducir este archivo de video.</string>
+    <string name="error_file_picker_not_available">¡El selector de archivos no está disponible en el sistema!</string>
+    <string name="error_could_not_read_video_duration">No se pudo leer la duración del video.</string>
+    <string name="error_video_too_large">Video demasiado grande! La resolución máxima admitida es 4K (UHD).</string>
+    <string name="error_open_settings_failed">No se pudieron abrir los ajustes</string>
+    <string name="error_no_browser">No se puede abrir el navegador</string>
+    <string name="error_device_not_supported">Tu dispositivo no admite fondos de pantalla animados.</string>
+
+    <!-- Status Bar Icon Color Settings -->
+    <string name="status_bar_icons_label">Íconos de la Barra de Estado</string>
+    <string name="status_bar_auto">Automático</string>
+    <string name="status_bar_white_icons">Blanco</string>
+    <string name="status_bar_black_icons">Negro</string>
+
+    <!-- UI Headers & Sections -->
+    <string name="custom_settings_header">Configuración Personalizada</string>
+    <string name="importing_video">Infestando nuevos archivos</string>
+    <string name="preparing_assets">Despertando a los no muertos</string>
+    <string name="positioning_header">Posicionamiento</string>
+    <string name="color_header">Color</string>
+    <string name="general_header">General</string>
+    <string name="global_settings_header">Ajustes Globales</string>
+    <string name="debug_options_header">Opciones de Depuración</string>
+    <string name="debug_logging_description">Habilita el registro de archivos locales para capturar bloqueos graves. Se recomienda dejar esto apagado a menos que experimentes problemas.</string>
+    <string name="debug_enable_logging">Habilitar Registro de Archivo Local</string>
+    <string name="debug_clear_log">Limpiar Registro</string>
+    <string name="debug_share_log">Compartir Registro</string>
+
+    <!-- Start Time Settings -->
+    <string name="start_time_label">Al Ser Visible</string>
+    <string name="start_time_resume">Continuar</string>
+    <string name="start_time_restart">Reiniciar</string>
+
+    <string name="breadcrumb_zoom">Zoom</string>
+    <string name="breadcrumb_pan">Pan</string>
+    <string name="breadcrumb_rotation">Rotación</string>
+    <string name="breadcrumb_brightness">Brillo</string>
+    <string name="breadcrumb_contrast">Contraste</string>
+    <string name="breadcrumb_saturation">Saturación</string>
+    <string name="breadcrumb_colors">Color</string>
+    <string name="breadcrumb_more">+%1$d más</string>
+
+    <string name="remove_file_title">Remover Video</string>
+    <string name="remove_file_message">¿Estás seguro de que deseas remover %s de la aplicación?</string>
+    <string name="remove_action">Remover</string>
+    <string name="cancel">Cancelar</string>
+
+    <!-- Battery Optimization Warning -->
+    <string name="battery_warning_title">Rendimiento en Segundo Plano</string>
+    <string name="battery_warning_desc">Permite que Undead Wallpaper se ejecute en segundo plano para evitar que el sistema lo cierre.</string>
+    <string name="battery_warning_btn">Solucionar</string>
+    <string name="battery_instruction_step_1">1. Toca "Uso de batería de la aplicación"</string>
+    <string name="battery_instruction_step_2">2. Toca "Permitir uso en segundo plano"</string>
+    <string name="battery_instruction_step_3">3. Selecciona "Sin restricciones"</string>
+    <string name="battery_warning_go_to_settings">Ir a Configuración</string>
+
+    <!-- Debug Logger -->
+    <string name="log_enabled_toast">Registro en archivo local habilitado</string>
+    <string name="log_disabled_toast">Registro en archivo local deshabilitado</string>
+    <string name="share_log_title">Compartir Registro de Depuración</string>
+    <string name="share_log_warning">El registro de depuración puede contener información confidencial, como nombres de archivos o detalles del dispositivo. ¿Estás seguro de que quieres compartirlo?</string>
+    <string name="share_log_confirm">Compartir</string>
+    <string name="share_log_cancel">Cancelar</string>
+    <string name="share_log_intent_title">Compartir Registro de Depuración</string>
+    <string name="log_empty_toast">Archivo de registro no encontrado o vacío</string>
+    <string name="log_cleared_toast">Archivo de registro borrado</string>
+
+    <!-- Parallax -->
+    <string name="parallax_icon_description">Paralaje</string>
+    <string name="parallax_card_title">Paralaje</string>
+    <string name="parallax_toggle_label">Paralaje de Pantalla de Inicio</string>
+    <string name="parallax_description">Hace que el video se desplace al deslizar las páginas. Acerca ligeramente el video para ocultar los bordes negros. Nota: No es compatible con todos los launchers personalizados.</string>
+    <string name="parallax_strength_label">Intensidad del Paralaje</string>
+    <string name="parallax_position_hint">Paralaje activo: deslizar la pantalla de inicio desplaza la posición respecto a esta vista previa.</string>
+
+
+    <string name="mirror_video">Reflejar Video</string>
+    <string name="flip_horizontal">Horizontal</string>
+    <string name="flip_vertical">Vertical</string>
+    <string name="error_file_too_large">El video seleccionado supera el límite de 500 MB.</string>
+    <string name="warning_status_bar_oem">Es posible que no todos los launchers lo soporten.</string>
+
+    <!-- Undead Affects -->
+    <string name="undead_affects_description">Reacciones físicas provocadas por el contacto con la superficie de la pantalla de inicio.</string>
+    <string name="undead_affects_haptics_description">Respuesta de vibración al contacto físico.</string>
+
+    <!-- Preview & Theme / Backdrops -->
+    <string name="dismiss_preview">Ocultar vista previa</string>
+    <string name="restore_preview">Restaurar vista previa flotante</string>
+    <string name="breadcrumb_backdrop">Fondo</string>
+    <string name="breadcrumb_accent">Acento</string>
+    <string name="theme_header">Tema</string>
+    <string name="backdrop_label">Lienzo de fondo</string>
+    <string name="backdrop_mode_ambient">Desenfoque ambiental</string>
+    <string name="backdrop_mode_solid">Color sólido</string>
+    <string name="accent_label">Acento Material You</string>
+    <string name="accent_mode_auto">Paleta automática</string>
+    <string name="accent_mode_custom">Color personalizado</string>
+</resources>

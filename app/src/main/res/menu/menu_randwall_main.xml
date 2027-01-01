@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/menu_add_folder"
+        android:title="添加文件夹"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_refresh"
+        android:title="刷新扫描"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_play_order"
+        android:title="播放顺序"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_display_mode"
+        android:title="视频显示方式"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_search"
+        android:title="搜索"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_sort_order"
+        android:title="排序方式"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_global_speed"
+        android:title="全局倍速"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_settings"
+        android:title="设置"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/menu_about"
+        android:title="关于"
+        app:showAsAction="never" />
+</menu>

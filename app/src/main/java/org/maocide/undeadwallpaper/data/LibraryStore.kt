@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package org.maocide.undeadwallpaper.data
+
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.OpenableColumns
+import org.maocide.undeadwallpaper.event.WallpaperEvent
+import org.maocide.undeadwallpaper.event.WallpaperEventBus
+import org.maocide.undeadwallpaper.model.VideoSettings
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+
+/**
+ * Path-based local video library. Videos are referenced in place (never copied), so adding a
+ * folder with hundreds of clips costs no extra storage.
+ */
+class LibraryStore(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val prefs = PreferencesManager(appContext)
+
+    companion object {
+        const val MAX_ADD = 5000
+        private const val MAX_DEPTH = 12
+        private val VIDEO_EXTENSIONS = setOf(
+            "mp4", "mkv", "webm", "mov", "m4v", "3gp", "3g2", "ts", "m2ts", "avi", "flv", "f4v", "mpg", "mpeg", "wmv"
+        )
+        private val SKIP_DIRS = setOf("android", "lost.dir", "\$recycle.bin", "system volume information")
+
+        private val lock = Any()
+
+        fun isVideoName(name: String): Boolean {
+            val dot = name.lastIndexOf('.')
+            if (dot <= 0 || dot == name.length - 1) return false
+            return VIDEO_EXTENSIONS.contains(name.substring(dot + 1).lowercase(Locale.ROOT))
+        }
+
+        fun isVideoFile(file: File): Boolean = file.isFile && isVideoName(file.name)
+
+        /** Recursively (or directly) collects video files; sorted, skips hidden/irrelevant dirs. */
+        fun scanVideos(folder: File, recursive: Boolean, max: Int = MAX_ADD): List<File> {
+            val out = ArrayList<File>()
+            if (!folder.isDirectory) return out
+            collect(folder, recursive, 0, out, max)
+            out.sortBy { it.absolutePath.lowercase(Locale.ROOT) }
+            return out
+        }
+
+        private fun collect(dir: File, recursive: Boolean, depth: Int, out: MutableList<File>, max: Int) {
+            if (out.size >= max) return
+            val children = try {
+                dir.listFiles()
+            } catch (_: Throwable) {
+                null
+            } ?: return
+            val dirs = ArrayList<File>()
+            for (child in children) {
+                if (out.size >= max) return
+                val name = child.name
+                if (name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    if (recursive && depth < MAX_DEPTH && !SKIP_DIRS.contains(name.lowercase(Locale.ROOT))) {
+                        dirs.add(child)
+                    }
+                } else if (isVideoFile(child)) {
+                    out.add(child)
+                }
+            }
+            if (recursive) {
+                dirs.sortBy { it.name.lowercase(Locale.ROOT) }
+                for (d in dirs) collect(d, true, depth + 1, out, max)
+            }
+        }
+
+        fun listSubfolders(dir: File): List<File> {
+            val children = try {
+                dir.listFiles()
+            } catch (_: Throwable) {
+                null
+            } ?: return emptyList()
+            return children.filter {
+                it.isDirectory && !it.name.startsWith(".") &&
+                        !SKIP_DIRS.contains(it.name.lowercase(Locale.ROOT))
+            }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }
+
+        /** Direct video count and recursive video count (capped) for folder browsing. */
+        fun summarizeFolder(dir: File, max: Int = MAX_ADD): FolderSummary {
+            val children = try {
+                dir.listFiles()
+            } catch (_: Throwable) {
+                null
+            } ?: return FolderSummary(0, 0, 0, false)
+            var direct = 0
+            var sub = 0
+            for (c in children) {
+                if (c.name.startsWith(".")) continue
+                if (c.isDirectory) {
+                    if (!SKIP_DIRS.contains(c.name.lowercase(Locale.ROOT))) sub++
+                } else if (isVideoFile(c)) direct++
+            }
+            val total = ArrayList<File>()
+            collect(dir, true, 0, total, max)
+            val truncated = total.size >= max
+            return FolderSummary(direct, total.size, sub, truncated)
+        }
+    }
+
+    data class FolderSummary(val directVideos: Int, val recursiveVideos: Int, val subfolders: Int, val truncated: Boolean)
+
+    data class AddResult(
+        val added: Int,
+        val alreadyPresent: Int,
+        val totalFound: Int,
+        val firstPath: String?,
+        val folder: String
+    )
+
+    data class DeleteResult(
+        val deletedFile: Boolean,
+        val removedEntry: Boolean,
+        val wasActive: Boolean,
+        val nextPath: String?,
+        val error: String? = null
+    )
+
+    data class RefreshResult(val added: Int, val removed: Int, val activeChanged: Boolean)
+
+    // ---------------------------------------------------------------------
+    // Ordering / added-at bookkeeping
+    // ---------------------------------------------------------------------
+
+    /** Re-sorts the stored playlist according to prefs.getSortMode(). Caller holds lock. */
+    private fun sortStoredPlaylistLocked() {
+        val list = prefs.getPlaylistSettings()
+        if (list.isEmpty()) return
+        AddedAtStore.ensureSeeded(appContext, list.map { it.fileName })
+        val sorted = when (prefs.getSortMode()) {
+            "added_desc" -> list.sortedWith(
+                compareByDescending<VideoSettings> { AddedAtStore.get(appContext, it.fileName).toDouble() }
+                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
+            )
+            "name_asc" -> list.sortedWith(
+                compareBy<VideoSettings> { File(it.fileName).name.lowercase(Locale.ROOT) }
+                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
+            )
+            "mtime_desc" -> list.sortedWith(
+                compareByDescending<VideoSettings> { File(it.fileName).lastModified() }
+                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
+            )
+            "mtime_asc" -> list.sortedWith(
+                compareBy<VideoSettings> { File(it.fileName).lastModified() }
+                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
+            )
+            else -> list.sortedWith(
+                compareBy<VideoSettings> { AddedAtStore.get(appContext, it.fileName) }
+                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
+            )
+        }
+        if (sorted.map { it.fileName } != list.map { it.fileName }) {
+            prefs.savePlaylistSettings(sorted)
+        }
+    }
+
+    /** Re-sorts the playlist after the sort mode changed and notifies UI/engine. */
+    fun resortPlaylist() {
+        synchronized(lock) {
+            sortStoredPlaylistLocked()
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistReordered)
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+    }
+
+    fun registerFolder(folder: File, recursive: Boolean) {
+        val path = folder.absolutePath
+        val folders = prefs.getRegisteredFolders().toMutableList()
+        val idx = folders.indexOfFirst { it.path == path }
+        if (idx >= 0) {
+            if (recursive && !folders[idx].recursive) {
+                folders[idx] = RegisteredFolder(path, true)
+            }
+        } else {
+            folders.add(RegisteredFolder(path, recursive))
+        }
+        prefs.setRegisteredFolders(folders)
+    }
+
+    /**
+     * Appends all videos of [folder] to the playlist and plays the first one.
+     * Existing entries keep their order and per-video settings.
+     */
+    fun addFolderAndPlay(folder: File, recursive: Boolean, playFirst: Boolean = true): AddResult {
+        val files = scanVideos(folder, recursive)
+        val toAdd = ArrayList<File>()
+        var already = 0
+        var firstPath: String? = null
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings().toMutableList()
+            AddedAtStore.ensureSeeded(appContext, current.map { it.fileName })
+            val newPaths = ArrayList<String>()
+            val existing = HashMap<String, Int>()
+            current.forEachIndexed { index, vs -> existing[vs.fileName] = index }
+            for (f in files) {
+                val path = f.absolutePath
+                val idx = existing[path]
+                if (idx != null) {
+                    already++
+                    // Keep recorded size in sync so the engine's sanity check passes.
+                    val old = current[idx]
+                    if (old.expectedFileSize != f.length()) {
+                        current[idx] = old.copy(expectedFileSize = f.length())
+                    }
+                    if (firstPath == null) firstPath = path
+                } else {
+                    current.add(
+                        VideoSettings(
+                            fileName = path,
+                            expectedFileSize = f.length(),
+                            page = 0
+                        )
+                    )
+                    existing[path] = current.size - 1
+                    toAdd.add(f)
+                    newPaths.add(path)
+                    if (firstPath == null) firstPath = path
+                }
+            }
+            prefs.savePlaylistSettings(current)
+            if (newPaths.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val batch = HashMap<String, Long>()
+                newPaths.forEachIndexed { i, p -> batch[p] = now + i }
+                AddedAtStore.putBatch(appContext, batch)
+            }
+            sortStoredPlaylistLocked()
+            registerFolder(folder, recursive)
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (playFirst && firstPath != null) {
+            playPath(firstPath, null, emit = true)
+        }
+        return AddResult(
+            added = toAdd.size,
+            alreadyPresent = already,
+            totalFound = files.size,
+            firstPath = firstPath,
+            folder = folder.absolutePath
+        )
+    }
+
+    fun addFilesAndPlay(files: List<File>, playFirst: Boolean = true): AddResult {
+        var added = 0
+        var already = 0
+        var firstPath: String? = null
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings().toMutableList()
+            AddedAtStore.ensureSeeded(appContext, current.map { it.fileName })
+            val existing = HashSet<String>()
+            current.forEach { existing.add(it.fileName) }
+            val newPaths = ArrayList<String>()
+            for (f in files) {
+                if (!isVideoFile(f)) continue
+                val path = f.absolutePath
+                if (existing.add(path)) {
+                    current.add(VideoSettings(fileName = path, expectedFileSize = f.length(), page = 0))
+                    newPaths.add(path)
+                    added++
+                } else {
+                    already++
+                }
+                if (firstPath == null) firstPath = path
+            }
+            prefs.savePlaylistSettings(current)
+            if (newPaths.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val batch = HashMap<String, Long>()
+                newPaths.forEachIndexed { i, p -> batch[p] = now + i }
+                AddedAtStore.putBatch(appContext, batch)
+            }
+            sortStoredPlaylistLocked()
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (playFirst && firstPath != null) playPath(firstPath, null, emit = true)
+        return AddResult(added, already, files.size, firstPath, files.firstOrNull()?.parent ?: "")
+    }
+
+    /** Copies a content:// video into app-private external storage and adds it to the playlist. */
+    fun importContentAndPlay(uri: Uri, playFirst: Boolean = true): AddResult {
+        val dir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "imported")
+        if (!dir.exists()) dir.mkdirs()
+        var name = "video_${System.currentTimeMillis()}.mp4"
+        try {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val n = c.getString(idx)
+                        if (!n.isNullOrBlank()) name = n.replace('/', '_')
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        val outFile = File(dir, name)
+        val ok = try {
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { out -> input.copyTo(out, 256 * 1024) }
+            } != null
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok || !outFile.isFile || outFile.length() == 0L) {
+            try { outFile.delete() } catch (_: Throwable) {}
+            return AddResult(0, 0, 0, null, dir.absolutePath)
+        }
+        return addFilesAndPlay(listOf(outFile), playFirst)
+    }
+
+    /** Sets the active video; optionally starts playback at [seekMs]. */
+    fun playPath(path: String, seekMs: Long? = null, emit: Boolean = true) {
+        val file = File(path)
+        if (!file.isFile) return
+        prefs.saveActiveVideoUri(PreferencesManager.keyToUri(path))
+        prefs.saveAnchorVideoUri(PreferencesManager.keyToUri(path))
+        if (emit) {
+            WallpaperEventBus.emit(WallpaperEvent.PlayRequested(path, seekMs))
+        }
+    }
+
+    /**
+     * Removes the entry (and optionally deletes the video file). If it was the active video the
+     * next item in the list becomes active and the engine is notified.
+     */
+    fun deleteVideoFromLibrary(path: String, deleteFile: Boolean): DeleteResult {
+        val file = File(path)
+        var wasActive = false
+        var nextPath: String? = null
+        var removed = false
+        var deleted = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings().toMutableList()
+            val idx = current.indexOfFirst { it.fileName == path }
+            if (idx < 0) {
+                return DeleteResult(false, false, false, null, "不在播放列表里")
+            }
+            if (current.size <= 1) {
+                return DeleteResult(false, false, false, null, "播放列表只剩 1 个视频，至少保留 1 个（请先添加别的视频）")
+            }
+            if (deleteFile) {
+                if (file.exists()) {
+                    deleted = try { file.delete() } catch (_: Throwable) { false }
+                    if (!deleted) {
+                        return DeleteResult(false, false, false, null, "删除文件失败（需要所有文件访问权限或文件被占用）")
+                    }
+                } else {
+                    deleted = true // already gone
+                }
+            }
+            val activeKey = prefs.getActiveVideoKey()
+            wasActive = activeKey == path
+            // choose the next existing video (prefer the following item)
+            if (current.size > 1) {
+                for (step in 1 until current.size) {
+                    val candidate = current[(idx + step) % current.size].fileName
+                    if (candidate != path && File(candidate).isFile) {
+                        nextPath = candidate
+                        break
+                    }
+                }
+            }
+            current.removeAt(idx)
+            prefs.savePlaylistSettings(current)
+            AddedAtStore.removePaths(appContext, listOf(path))
+            // Playback progress is kept forever (unless the app's data is cleared / uninstalled),
+            // even when the video is removed from the playlist or its file is deleted.
+            removed = true
+            if (wasActive) {
+                if (nextPath != null) {
+                    prefs.saveActiveVideoUri(PreferencesManager.keyToUri(nextPath!!))
+                    prefs.saveAnchorVideoUri(PreferencesManager.keyToUri(nextPath!!))
+                } else {
+                    prefs.clearActiveVideoUri()
+                }
+            }
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (wasActive) {
+            WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        }
+        return DeleteResult(deleted, removed, wasActive, nextPath)
+    }
+
+    /** Keeps only the currently active video (and leaves the registered folders alone). */
+    fun clearPlaylistKeepCurrent(): Int {
+        var removedCount = 0
+        var activeChanged = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings()
+            val activeKey = prefs.getActiveVideoKey()
+            var keep = if (activeKey != null) current.find { it.fileName == activeKey && File(it.fileName).isFile } else null
+            // Module rule: the playlist must keep at least one playable video.
+            if (keep == null) keep = current.firstOrNull { File(it.fileName).isFile }
+            removedCount = current.size - (if (keep != null) 1 else 0)
+            prefs.savePlaylistSettings(if (keep != null) listOf(keep) else emptyList())
+            AddedAtStore.removePaths(appContext, current.filter { it.fileName != keep?.fileName }.map { it.fileName })
+            if (keep == null) {
+                prefs.clearActiveVideoUri()
+                activeChanged = activeKey != null
+            } else if (activeKey != keep.fileName) {
+                prefs.saveActiveVideoUri(PreferencesManager.keyToUri(keep.fileName))
+                prefs.saveAnchorVideoUri(PreferencesManager.keyToUri(keep.fileName))
+                activeChanged = true
+            }
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (activeChanged) WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        return removedCount
+    }
+
+    /**
+     * Clears all videos of one folder tag from the playlist (files are NOT deleted).
+     * Keeps at least one playable video overall; if the active video was in that folder it
+     * switches to the first remaining one.
+     */
+    fun clearFolderFromPlaylist(folderPath: String): Int {
+        var removedCount = 0
+        var activeChanged = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings()
+            val inFolder = current.filter { File(it.fileName).parent == folderPath }
+            if (inFolder.isEmpty()) return 0
+            val others = current.filter { File(it.fileName).parent != folderPath }
+            val activeKey = prefs.getActiveVideoKey()
+            val kept: List<VideoSettings>
+            val removed: List<VideoSettings>
+            if (others.isNotEmpty()) {
+                kept = others
+                removed = inFolder
+            } else {
+                // Only this folder is in the playlist: keep current (or first) video, like "清空只留当前".
+                val keep = inFolder.find { it.fileName == activeKey && File(it.fileName).isFile }
+                    ?: inFolder.firstOrNull { File(it.fileName).isFile }
+                    ?: inFolder.first()
+                kept = listOf(keep)
+                removed = inFolder.filter { it.fileName != keep.fileName }
+            }
+            removedCount = removed.size
+            prefs.savePlaylistSettings(kept)
+            AddedAtStore.removePaths(appContext, removed.map { it.fileName })
+            sortStoredPlaylistLocked()
+            val finalList = prefs.getPlaylistSettings()
+            if (activeKey == null || finalList.none { it.fileName == activeKey } || !File(activeKey).isFile) {
+                val next = finalList.firstOrNull { File(it.fileName).isFile } ?: finalList.firstOrNull()
+                if (next != null) {
+                    prefs.saveActiveVideoUri(PreferencesManager.keyToUri(next.fileName))
+                    prefs.saveAnchorVideoUri(PreferencesManager.keyToUri(next.fileName))
+                } else {
+                    prefs.clearActiveVideoUri()
+                }
+                activeChanged = true
+            }
+        }
+        WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (activeChanged) WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        return removedCount
+    }
+
+    /** Removes playlist entries whose files no longer exist. Returns number removed. */
+    fun pruneMissingEntries(): Int {
+        var removed = 0
+        var activeChanged = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings()
+            val kept = current.filter { File(it.fileName).isFile }
+            removed = current.size - kept.size
+            if (removed > 0) {
+                prefs.savePlaylistSettings(kept)
+                AddedAtStore.removePaths(appContext, current.filter { !File(it.fileName).isFile }.map { it.fileName })
+                val activeKey = prefs.getActiveVideoKey()
+                if (activeKey == null || kept.none { it.fileName == activeKey }) {
+                    val next = kept.firstOrNull()
+                    if (next != null) {
+                        prefs.saveActiveVideoUri(PreferencesManager.keyToUri(next.fileName))
+                    } else {
+                        prefs.clearActiveVideoUri()
+                    }
+                    activeChanged = true
+                }
+            }
+        }
+        if (removed > 0) {
+            WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+            if (activeChanged) WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        }
+        return removed
+    }
+
+    /** Rescans all registered folders: adds new files and prunes missing ones. */
+    fun refreshRegisteredFolders(): RefreshResult {
+        var added = 0
+        var addedPlayFirst: String? = null
+        val folders = prefs.getRegisteredFolders()
+        val allScanned = LinkedHashSet<String>()
+        for (f in folders) {
+            val dir = File(f.path)
+            if (!dir.isDirectory) continue
+            for (file in scanVideos(dir, f.recursive)) {
+                allScanned.add(file.absolutePath)
+            }
+        }
+        var removed = 0
+        var activeChanged = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings().toMutableList()
+            AddedAtStore.ensureSeeded(appContext, current.map { it.fileName })
+            val existing = HashSet<String>()
+            current.forEach { existing.add(it.fileName) }
+            val newPaths = ArrayList<String>()
+            for (path in allScanned) {
+                if (existing.add(path)) {
+                    val file = File(path)
+                    if (file.isFile) {
+                        current.add(VideoSettings(fileName = path, expectedFileSize = file.length(), page = 0))
+                        newPaths.add(path)
+                        added++
+                        if (addedPlayFirst == null) addedPlayFirst = path
+                    }
+                }
+            }
+            // update sizes for existing
+            for (i in current.indices) {
+                val f = File(current[i].fileName)
+                if (f.isFile) {
+                    if (current[i].expectedFileSize != f.length()) {
+                        current[i] = current[i].copy(expectedFileSize = f.length())
+                    }
+                }
+            }
+            val removedPaths = current.filter { !File(it.fileName).isFile }.map { it.fileName }
+            val kept = current.filter { File(it.fileName).isFile }
+            removed = current.size - kept.size
+            prefs.savePlaylistSettings(kept)
+            if (removedPaths.isNotEmpty()) AddedAtStore.removePaths(appContext, removedPaths)
+            if (newPaths.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val batch = HashMap<String, Long>()
+                newPaths.forEachIndexed { i, p -> batch[p] = now + i }
+                AddedAtStore.putBatch(appContext, batch)
+            }
+            sortStoredPlaylistLocked()
+            val finalList = prefs.getPlaylistSettings()
+            val activeKey = prefs.getActiveVideoKey()
+            if (activeKey == null || finalList.none { it.fileName == activeKey } || !File(activeKey).isFile) {
+                val next = if (addedPlayFirst != null && finalList.any { it.fileName == addedPlayFirst })
+                    addedPlayFirst else finalList.firstOrNull { File(it.fileName).isFile }?.fileName
+                if (next != null) {
+                    prefs.saveActiveVideoUri(PreferencesManager.keyToUri(next))
+                } else {
+                    prefs.clearActiveVideoUri()
+                }
+                activeChanged = true
+            }
+        }
+        if (added > 0 || removed > 0) WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+        if (activeChanged) WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        return RefreshResult(added, removed, activeChanged)
+    }
+
+    /**
+     * Makes sure the active URI points at an existing playlist video. Returns true if it was changed.
+     * Does NOT emit events; callers decide.
+     */
+    fun ensureActiveValid(emitEvents: Boolean = false): Boolean {
+        // Without All-Files access every external path looks missing; never wipe state then.
+        if (!Environment.isExternalStorageManager()) return false
+        var changed = false
+        synchronized(lock) {
+            val current = prefs.getPlaylistSettings()
+            val activeKey = prefs.getActiveVideoKey()
+            if (activeKey == null || current.none { it.fileName == activeKey } || !File(activeKey).isFile) {
+                val next = current.firstOrNull { File(it.fileName).isFile }
+                if (next != null) {
+                    prefs.saveActiveVideoUri(PreferencesManager.keyToUri(next.fileName))
+                } else {
+                    prefs.clearActiveVideoUri()
+                }
+                changed = true
+            }
+        }
+        if (changed && emitEvents) {
+            WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
+            WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
+        }
+        return changed
+    }
+
+    /** Deletes cached thumbnails / ambient backdrops of a path via VideoFileManager helper. */
+    fun cleanupCachesFor(path: String) {
+        try {
+            VideoFileManager(appContext).deleteCachedArtifactsOnly(File(path))
+        } catch (_: Throwable) {
+        }
+    }
+}

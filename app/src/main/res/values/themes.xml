@@ -1,0 +1,74 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Base.Theme.UndeadWallpaper" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Customize your light theme here. -->
+        <item name="colorPrimary">@color/light_green</item>
+        <item name="colorSecondary">@color/zombie_green</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.UndeadWallpaper.BottomSheetDialog</item>
+        <item name="popupMenuStyle">@style/Widget.UndeadWallpaper.PopupMenu</item>
+        <item name="android:popupMenuStyle">@style/Widget.UndeadWallpaper.PopupMenu</item>
+        <item name="actionOverflowMenuStyle">@style/Widget.UndeadWallpaper.PopupMenu</item>
+    </style>
+
+    <style name="Widget.UndeadWallpaper.PopupMenu" parent="Widget.Material3.PopupMenu">
+        <item name="android:popupBackground">@drawable/bg_popup_rim</item>
+        <item name="android:overlapAnchor">true</item>
+    </style>
+
+    <style name="Theme.UndeadWallpaper" parent="Base.Theme.UndeadWallpaper" />
+
+    <style name="CornerStyle">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">8dp</item>
+    </style>
+
+    <style name="ThemeOverlay.UndeadWallpaper.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.UndeadWallpaper.BottomSheet</item>
+    </style>
+
+    <style name="Widget.UndeadWallpaper.BottomSheet" parent="Widget.Material3.BottomSheet">
+        <item name="backgroundTint">@null</item>
+        <item name="android:background">@drawable/bg_sheet_rim</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearance.UndeadWallpaper.BottomSheet</item>
+    </style>
+
+    <style name="ShapeAppearance.UndeadWallpaper.BottomSheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopRight">24dp</item>
+        <item name="cornerSizeTopLeft">24dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+    </style>
+
+    <style name="TextAppearance.UndeadWallpaper.ToolbarTitle" parent="TextAppearance.Material3.TitleLarge">
+        <item name="fontFamily">sans-serif-medium</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0.08</item>
+        <item name="android:textColor">@color/white</item>
+    </style>
+
+    <style name="Theme.RandWall" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/light_green</item>
+        <item name="colorOnPrimary">@color/dark_background</item>
+        <item name="colorPrimaryContainer">#1F3A2C</item>
+        <item name="colorOnPrimaryContainer">#CFF7E0</item>
+        <item name="colorSecondary">@color/zombie_green</item>
+        <item name="colorSurface">#101714</item>
+        <item name="colorOnSurface">#E8F2EC</item>
+        <item name="colorSurfaceVariant">#1B2620</item>
+        <item name="colorOnSurfaceVariant">#B7C7BD</item>
+        <item name="colorOutline">#2C3B33</item>
+        <item name="android:colorBackground">#0A0F0C</item>
+        <item name="android:windowBackground">#0A0F0C</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:windowSplashScreenBackground">#0A0F0C</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_transparent</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">#0A0F0C</item>
+        <item name="android:statusBarColor">#0A0F0C</item>
+        <item name="android:navigationBarColor">#0A0F0C</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.UndeadWallpaper.BottomSheetDialog</item>
+    </style>
+
+</resources>
