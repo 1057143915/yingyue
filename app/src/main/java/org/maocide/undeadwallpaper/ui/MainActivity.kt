@@ -45,6 +45,7 @@ import org.maocide.undeadwallpaper.data.PreferencesManager
 import org.maocide.undeadwallpaper.data.ProgressStore
 import org.maocide.undeadwallpaper.data.VideoFileManager
 import org.maocide.undeadwallpaper.databinding.ActivityMainRandBinding
+import org.maocide.undeadwallpaper.databinding.ItemFolderBinding
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 import org.maocide.undeadwallpaper.model.PlaybackMode
@@ -61,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var library: LibraryStore
     private lateinit var videoFileManager: VideoFileManager
     private lateinit var adapter: PlaylistAdapter
+    private lateinit var folderAdapter: FolderGridAdapter
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probingPaths = HashSet<String>()
@@ -186,6 +188,19 @@ class MainActivity : AppCompatActivity() {
         }
         binding.mainStatusText.setOnClickListener {
             val active = prefs.getActiveVideoKey()
+            if (active == null) {
+                AppUtils.toast(this, "当前没有正在播放的视频")
+                return@setOnClickListener
+            }
+            if (folderFilter == null) {
+                val parent = File(active).parent
+                if (parent != null && allRows.any { it.folderPath == parent }) {
+                    folderFilter = parent
+                    rebuildFolderChips()
+                    applyFilter()
+                    updateSummary()
+                }
+            }
             val idx = filteredRows.indexOfFirst { it.path == active }
             if (idx >= 0) {
                 binding.playlistRecycler.scrollToPosition(idx)
@@ -278,6 +293,15 @@ class MainActivity : AppCompatActivity() {
         )
         binding.playlistRecycler.layoutManager = GridLayoutManager(this, 4)
         binding.playlistRecycler.adapter = adapter
+        folderAdapter = FolderGridAdapter { tile ->
+            folderFilter = tile.path
+            pendingScrollToCurrent = false
+            rebuildFolderChips()
+            applyFilter()
+            updateSummary()
+        }
+        binding.folderGrid.layoutManager = GridLayoutManager(this, 4)
+        binding.folderGrid.adapter = folderAdapter
     }
 
     private fun setupListeners() {
@@ -443,8 +467,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private data class FolderTile(val path: String, val name: String, val count: Int, val done: Boolean)
+
+    private fun buildFolderTiles(): List<FolderTile> {
+        class Acc(var count: Int = 0, var done: Boolean = true, var visible: Boolean = false)
+        val map = LinkedHashMap<String, Acc>()
+        for (row in allRows) {
+            val matchesUnplayed = !unplayedOnly || !row.isWatched || row.isCurrent
+            val acc = map.getOrPut(row.folderPath) { Acc() }
+            acc.count++
+            acc.done = acc.done && row.isFinished
+            if (matchesUnplayed) acc.visible = true
+        }
+        val out = ArrayList<FolderTile>()
+        for ((path, acc) in map) {
+            if (!acc.visible) continue
+            if (hideCompletedFolders && acc.done) continue
+            val name = if (path.isEmpty()) "(未知目录)" else File(path).name.ifEmpty { path }
+            out.add(FolderTile(path, name, acc.count, acc.done))
+        }
+        return out
+    }
+
     private fun applyFilter() {
         val q = searchQuery
+        val showFolderGrid = folderFilter == null && q.isEmpty()
+        if (showFolderGrid) {
+            val tiles = buildFolderTiles()
+            folderAdapter.submit(tiles)
+            filteredRows = emptyList()
+            adapter.submit(emptyList())
+            binding.playlistRecycler.visibility = View.GONE
+            binding.emptyHint.visibility = View.GONE
+            if (tiles.isEmpty()) {
+                binding.folderGrid.visibility = View.GONE
+                binding.emptyView.visibility = View.VISIBLE
+                binding.emptyTitle.text = if (allRows.isEmpty()) "还没有视频" else "没有目录"
+            } else {
+                binding.folderGrid.visibility = View.VISIBLE
+                binding.emptyView.visibility = View.GONE
+            }
+            return
+        }
+        binding.folderGrid.visibility = View.GONE
         val filtered = allRows.filter { row ->
             (folderFilter == null || row.folderPath == folderFilter) &&
                     (!unplayedOnly || !row.isWatched || row.isCurrent) &&
@@ -473,6 +538,36 @@ class MainActivity : AppCompatActivity() {
                 val idx = filtered.indexOfFirst { it.isCurrent }
                 if (idx >= 0) binding.playlistRecycler.post { binding.playlistRecycler.scrollToPosition(idx) }
             }
+        }
+    }
+
+    /** Folder icon grid shown when the "全部" tag is selected. */
+    private inner class FolderGridAdapter(
+        private val onClick: (FolderTile) -> Unit
+    ) : androidx.recyclerview.widget.RecyclerView.Adapter<FolderGridAdapter.Holder>() {
+
+        private var items: List<FolderTile> = emptyList()
+
+        inner class Holder(val binding: ItemFolderBinding) :
+            androidx.recyclerview.widget.RecyclerView.ViewHolder(binding.root)
+
+        fun submit(newItems: List<FolderTile>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): Holder {
+            val b = ItemFolderBinding.inflate(android.view.LayoutInflater.from(parent.context), parent, false)
+            return Holder(b)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onBindViewHolder(holder: Holder, position: Int) {
+            val tile = items[position]
+            holder.binding.folderName.text =
+                "${tile.name}\n(${tile.count}${if (tile.done) " ✅" else ""})"
+            holder.itemView.setOnClickListener { onClick(tile) }
         }
     }
 
