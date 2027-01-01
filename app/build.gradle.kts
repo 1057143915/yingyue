@@ -12,8 +12,8 @@ android {
         applicationId = "com.yingyue.wallpaper"
         minSdk = 31
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.6.1"
+        versionCode = 32
+        versionName = "1.6.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

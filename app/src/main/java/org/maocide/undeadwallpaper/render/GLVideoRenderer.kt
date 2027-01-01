@@ -316,29 +316,13 @@ class GLVideoRenderer(
         viewportWidth = width
         viewportHeight = height
 
-        // Get Physical Metrics
-        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        val metricsWidth = bounds.width()
-        val metricsHeight = bounds.height()
-
-        // ORIENTATION CORRECTION
-        // Sometimes 'metrics' reports Portrait dimensions even if the Surface is Landscape
-        // (common on Tablets or locked Launchers).
-        // Trust the Viewport's shape. If they disagree, swap the metrics.
-
-        val isViewportLandscape = width > height
-        val isMetricsLandscape = metricsWidth > metricsHeight
-
-        if (isViewportLandscape != isMetricsLandscape) {
-            // Mismatch detected! Swap dimensions to match Viewport.
-            screenWidth = metricsHeight
-            screenHeight = metricsWidth
-            FileLogger.w(tag, "Orientation Mismatch! Swapped metrics to: ${screenWidth}x${screenHeight}")
-        } else {
-            screenWidth = metricsWidth
-            screenHeight = metricsHeight
-        }
+        // The actual wallpaper surface (viewport) is the source of truth for the logical
+        // screen size. Do NOT use WindowManager.maximumWindowMetrics here: the application
+        // context can be configured for another display (e.g. a virtual/background display),
+        // which made FIT/FILL scale the video to the wrong resolution and left a small centered
+        // video with blurred surroundings on the real home screen.
+        screenWidth = width
+        screenHeight = height
 
         // Signal Render Thread
         viewportChanged = true
