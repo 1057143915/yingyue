@@ -34,6 +34,8 @@ import androidx.recyclerview.widget.GridLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -96,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var browserOnlyChip: TextView? = null
     private var emptyAction: (() -> Unit)? = null
     private val browserCoverCache = ConcurrentHashMap<String, String>()
+    private val browserFolderVideoCache = ConcurrentHashMap<String, String>()
     private val browserThumbExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "randwall-browser-thumb").apply { isDaemon = true }
     }
@@ -706,6 +709,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private suspend fun findFirstVideoCached(dir: File): File? {
+        val path = dir.absolutePath
+        val cached = browserFolderVideoCache[path]
+        if (cached != null) {
+            return if (cached.isEmpty()) null else File(cached).takeIf { it.isFile }
+        }
+        val found = try { LibraryStore.findFirstVideo(dir) } catch (_: Throwable) { null }
+        browserFolderVideoCache[path] = found?.absolutePath ?: ""
+        return found
+    }
+
     private fun loadBrowserEntries() {
         if (!::browserDir.isInitialized) return
         val gen = ++browserGeneration
@@ -717,28 +731,41 @@ class MainActivity : AppCompatActivity() {
         binding.emptyView.visibility = View.GONE
         ioScope.launch {
             val children = try { dir.listFiles()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
-            // Only "."-prefixed directories/files are hidden; Android, Movies, etc. stay visible.
+            // Only "."-prefixed directories/files are hidden; Android, Movies, etc. stay visible
+            // unless the "only folders with videos" filter hides them.
             val subDirs = children
                 .filter { it.isDirectory && !it.name.startsWith(".") }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
             val videos = children
                 .filter { it.isFile && LibraryStore.isVideoFile(it) }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
+
+            // Recursively look for a preview/first video for each subfolder (cached, bounded,
+            // a few folders at a time) so covers work even when videos sit in nested folders.
+            val resolved = ArrayList<Pair<File, File?>>()
+            for (chunk in subDirs.chunked(6)) {
+                val part = chunk.map { d ->
+                    async(Dispatchers.IO) { d to findFirstVideoCached(d) }
+                }.awaitAll()
+                resolved.addAll(part)
+            }
+
             val entries = ArrayList<BrowserEntry>()
-            for (d in subDirs) {
+            for ((d, found) in resolved) {
                 val reg = regMap[d.absolutePath]
                 if (hideDone && reg?.done == true) continue
-                if (only) {
-                    val direct = try {
-                        d.listFiles()?.filter { it.isFile && LibraryStore.isVideoFile(it) } ?: emptyList()
-                    } catch (_: Throwable) { emptyList() }
-                    if (direct.isEmpty()) continue
-                    val cover = reg?.firstVideo?.takeIf { it.isFile }
-                        ?: direct.minByOrNull { it.name.lowercase(Locale.ROOT) }
-                    entries.add(BrowserEntry(true, d, d.name, reg?.count ?: direct.size, reg?.done ?: false, cover))
-                } else {
-                    entries.add(BrowserEntry(true, d, d.name, reg?.count ?: 0, reg?.done ?: false, reg?.firstVideo?.takeIf { it.isFile }))
-                }
+                val cover = found ?: reg?.firstVideo?.takeIf { it.isFile }
+                if (only && cover == null) continue // folder has no videos (any depth): hide it
+                entries.add(
+                    BrowserEntry(
+                        isFolder = true,
+                        file = d,
+                        name = d.name,
+                        count = reg?.count ?: 0,
+                        done = reg?.done ?: false,
+                        coverVideo = cover
+                    )
+                )
             }
             for (v in videos) {
                 entries.add(BrowserEntry(false, v, v.name))

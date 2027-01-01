@@ -74,6 +74,43 @@ class LibraryStore(context: Context) {
             }
         }
 
+        /**
+         * Bounded recursive search for the first video inside [dir] (used for folder preview
+         * covers and for hiding folders that contain no video). Skips dot dirs and Android
+         * system data; bounded by total entries/depth so huge trees stay cheap.
+         */
+        fun findFirstVideo(dir: File, maxEntries: Int = 2500, maxDepth: Int = 8): File? {
+            class Node(val dir: File, val depth: Int)
+            val stack = ArrayDeque<Node>()
+            stack.addLast(Node(dir, 0))
+            var visited = 0
+            while (stack.isNotEmpty() && visited < maxEntries) {
+                val node = stack.removeLast()
+                val children = try { node.dir.listFiles() } catch (_: Throwable) { null } ?: continue
+                visited += children.size
+                val subdirs = ArrayList<File>()
+                for (c in children) {
+                    val name = c.name
+                    if (name.startsWith(".")) continue
+                    if (c.isFile) {
+                        if (isVideoFile(c)) return c
+                    } else if (c.isDirectory && node.depth < maxDepth) {
+                        val lower = name.lowercase(Locale.ROOT)
+                        if (lower == "lost.dir" || lower == "\$recycle.bin") continue
+                        if (node.depth == 0 && lower == "android") continue
+                        if (lower == "data" || lower == "obb") {
+                            val parentName = node.dir.name.lowercase(Locale.ROOT)
+                            if (parentName == "android") continue
+                        }
+                        subdirs.add(c)
+                    }
+                }
+                subdirs.sortByDescending { it.name.lowercase(Locale.ROOT) }
+                for (d in subdirs) stack.addLast(Node(d, node.depth + 1))
+            }
+            return null
+        }
+
         fun listSubfolders(dir: File): List<File> {
             val children = try {
                 dir.listFiles()

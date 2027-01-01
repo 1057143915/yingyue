@@ -340,7 +340,7 @@ class PreferencesManager(private val context: Context) {
         sharedPrefs.edit(commit = true) { putBoolean(KEY_HIDE_FOLDER_CHIPS, hide) }
     }
 
-    fun isBrowserOnlyVideos(): Boolean = sharedPrefs.getBoolean(KEY_BROWSER_ONLY_VIDEOS, false)
+    fun isBrowserOnlyVideos(): Boolean = sharedPrefs.getBoolean(KEY_BROWSER_ONLY_VIDEOS, true)
 
     fun setBrowserOnlyVideos(only: Boolean) {
         sharedPrefs.edit(commit = true) { putBoolean(KEY_BROWSER_ONLY_VIDEOS, only) }
