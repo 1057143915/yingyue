@@ -43,6 +43,8 @@ class PlaybackOverlayController(
 
     private var attached = false
     private var dragging = false
+    private var lastWidthPct = 80
+    private var lastAlphaPct = 100
     private var durationMs = 0L
     private var ticker: Job? = null
     private val updating = AtomicBoolean(false)
@@ -53,8 +55,10 @@ class PlaybackOverlayController(
     private var seekBar: SeekBar? = null
     private var params: WindowManager.LayoutParams? = null
 
-    fun show(offsetDp: Int) {
+    fun show(offsetDp: Int, widthPct: Int = 80, alphaPct: Int = 100) {
         if (!Settings.canDrawOverlays(appContext) || wm == null) return
+        lastWidthPct = widthPct.coerceIn(50, 100)
+        lastAlphaPct = alphaPct.coerceIn(30, 100)
         if (attached) {
             updateOffset(offsetDp)
             return
@@ -63,7 +67,7 @@ class PlaybackOverlayController(
             val view = buildView()
             val screenWidth = appContext.resources.displayMetrics.widthPixels
             val density = appContext.resources.displayMetrics.density
-            val widthPx = (screenWidth - (72 * density)).toInt().coerceAtLeast(200)
+            val widthPx = (screenWidth * lastWidthPct / 100f).toInt().coerceAtLeast(200)
             val heightPx = (30 * density).toInt()
             val lp = WindowManager.LayoutParams(
                 widthPx,
@@ -77,6 +81,7 @@ class PlaybackOverlayController(
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 y = (offsetDp.coerceIn(16, 400) * density).toInt()
             }
+            view.alpha = lastAlphaPct / 100f
             root = view
             params = lp
             wm.addView(view, lp)
@@ -90,10 +95,14 @@ class PlaybackOverlayController(
 
     private fun updateOffset(offsetDp: Int) {
         val lp = params ?: return
-        val density = appContext.resources.displayMetrics.density
-        val newY = (offsetDp.coerceIn(16, 400) * density).toInt()
-        if (lp.y != newY) {
-            lp.y = newY
+        val dm = appContext.resources.displayMetrics
+        val newY = (offsetDp.coerceIn(16, 400) * dm.density).toInt()
+        val newW = (dm.widthPixels * lastWidthPct / 100f).toInt().coerceAtLeast(200)
+        var changed = false
+        if (lp.y != newY) { lp.y = newY; changed = true }
+        if (lp.width != newW) { lp.width = newW; changed = true }
+        root?.alpha = lastAlphaPct / 100f
+        if (changed) {
             try {
                 root?.let { wm?.updateViewLayout(it, lp) }
             } catch (_: Throwable) {

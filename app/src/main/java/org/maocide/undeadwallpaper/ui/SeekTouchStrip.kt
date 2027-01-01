@@ -18,6 +18,7 @@ import android.widget.FrameLayout
  */
 class SeekTouchStrip(
     context: Context,
+    private val getWidthPercent: () -> Int = { 80 },
     private val onDragStart: () -> Unit,
     private val onDragFraction: (Float) -> Unit,
     private val onDragEnd: (Float) -> Unit
@@ -41,7 +42,7 @@ class SeekTouchStrip(
         try {
             density = appContext.resources.displayMetrics.density
             screenWidth = appContext.resources.displayMetrics.widthPixels
-            val widthPx = (screenWidth - (24 * density)).toInt().coerceAtLeast(200)
+            val widthPx = (screenWidth - (8 * density)).toInt().coerceAtLeast(200)
             val heightPx = (48 * density).toInt()
             val view = FrameLayout(appContext).apply {
                 // Nearly transparent (not fully 0) so MIUI always treats the window as touchable.
@@ -104,7 +105,8 @@ class SeekTouchStrip(
     /** Maps raw X onto the visual track (150..874 of the 1024-wide bar bitmap, 80dp side margin). */
     private fun fractionForX(rawX: Float): Float {
         if (screenWidth <= 0 || density <= 0f) return 0f
-        val barWidth = (screenWidth - 80f * density).coerceAtLeast(120f)
+        val pct = getWidthPercent().coerceIn(50, 100)
+        val barWidth = (screenWidth * pct / 100f).coerceAtLeast(120f)
         val barLeft = (screenWidth - barWidth) / 2f
         val trackLeft = barLeft + barWidth * (150f / 1024f)
         val trackRight = barLeft + barWidth * (874f / 1024f)

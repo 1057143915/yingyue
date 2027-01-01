@@ -54,6 +54,15 @@ class PreferencesManager(private val context: Context) {
         private const val KEY_PROGRESS_OVERLAY_MODE = "rw_progress_overlay_mode"
         private const val KEY_UNPLAYED_ONLY = "rw_unplayed_only"
         private const val KEY_HIDE_COMPLETED_FOLDERS = "rw_hide_completed_folders"
+        private const val KEY_HIDE_FOLDER_CHIPS = "rw_hide_folder_chips"
+        private val SORT_MODES = setOf(
+            "added_asc", "added_desc", "name_asc", "name_desc",
+            "mtime_desc", "mtime_asc", "duration_desc", "duration_asc",
+            "size_desc", "size_asc"
+        )
+        private const val KEY_BROWSER_ONLY_VIDEOS = "rw_browser_only_videos"
+        private const val KEY_PROGRESS_BAR_WIDTH = "rw_progress_bar_width"
+        private const val KEY_PROGRESS_BAR_ALPHA = "rw_progress_bar_alpha"
 
         // Process-wide playlist caches (shared by every PreferencesManager instance).
         @Volatile private var cachePaths: List<String>? = null
@@ -317,18 +326,38 @@ class PreferencesManager(private val context: Context) {
     // Playlist sort mode: added_asc / added_desc / name_asc / mtime_desc / mtime_asc
     fun getSortMode(): String {
         val raw = sharedPrefs.getString(KEY_SORT_MODE, null)
-        return when (raw) {
-            "added_asc", "added_desc", "name_asc", "mtime_desc", "mtime_asc" -> raw
-            else -> "added_asc"
-        }
+        return if (raw in SORT_MODES) raw!! else "added_asc"
     }
 
     fun setSortMode(mode: String) {
-        val v = when (mode) {
-            "added_asc", "added_desc", "name_asc", "mtime_desc", "mtime_asc" -> mode
-            else -> "added_asc"
-        }
+        val v = if (mode in SORT_MODES) mode else "added_asc"
         sharedPrefs.edit(commit = true) { putString(KEY_SORT_MODE, v) }
+    }
+
+    fun isHideFolderChips(): Boolean = sharedPrefs.getBoolean(KEY_HIDE_FOLDER_CHIPS, false)
+
+    fun setHideFolderChips(hide: Boolean) {
+        sharedPrefs.edit(commit = true) { putBoolean(KEY_HIDE_FOLDER_CHIPS, hide) }
+    }
+
+    fun isBrowserOnlyVideos(): Boolean = sharedPrefs.getBoolean(KEY_BROWSER_ONLY_VIDEOS, false)
+
+    fun setBrowserOnlyVideos(only: Boolean) {
+        sharedPrefs.edit(commit = true) { putBoolean(KEY_BROWSER_ONLY_VIDEOS, only) }
+    }
+
+    /** Progress bar width as percent of screen width (50..100). */
+    fun getProgressBarWidthPct(): Int = sharedPrefs.getInt(KEY_PROGRESS_BAR_WIDTH, 80).coerceIn(50, 100)
+
+    fun setProgressBarWidthPct(pct: Int) {
+        sharedPrefs.edit(commit = true) { putInt(KEY_PROGRESS_BAR_WIDTH, pct.coerceIn(50, 100)) }
+    }
+
+    /** Progress bar opacity percent (30..100). */
+    fun getProgressBarAlphaPct(): Int = sharedPrefs.getInt(KEY_PROGRESS_BAR_ALPHA, 100).coerceIn(30, 100)
+
+    fun setProgressBarAlphaPct(pct: Int) {
+        sharedPrefs.edit(commit = true) { putInt(KEY_PROGRESS_BAR_ALPHA, pct.coerceIn(30, 100)) }
     }
 
     /** Progress bar mode: "overlay" (方案一, floating), "gl" (方案二, inside wallpaper), "off". */

@@ -890,15 +890,19 @@ class UndeadWallpaperService : WallpaperService() {
                     ).also { playbackOverlay = it }
                 } catch (_: Throwable) { null }
                 if (ctrl != null) {
-                    try { ctrl.show(offsetDp) } catch (_: Throwable) {}
+                    try {
+                        ctrl.show(offsetDp, prefs.getProgressBarWidthPct(), prefs.getProgressBarAlphaPct())
+                    } catch (_: Throwable) {}
                 }
             } else { // "gl" = 方案二
                 playbackOverlay?.hide()
                 renderer?.setProgressBarOffsetDp(offsetDp)
+                renderer?.setProgressBarStyle(prefs.getProgressBarWidthPct(), prefs.getProgressBarAlphaPct())
                 renderer?.setProgressBarVisible(true)
                 val strip = seekTouchStrip ?: try {
                     SeekTouchStrip(
                         context = baseContext,
+                        getWidthPercent = { prefs.getProgressBarWidthPct() },
                         onDragStart = {
                             glDragging = true
                             glDragFraction = -1f

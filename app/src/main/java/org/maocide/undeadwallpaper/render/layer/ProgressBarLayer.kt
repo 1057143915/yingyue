@@ -25,6 +25,8 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
 
     @Volatile var isShown: Boolean = false
     @Volatile private var offsetDpValue: Int = 36
+    @Volatile private var barWidthPercent: Int = 80
+    @Volatile private var barAlpha: Float = 1f
     @Volatile private var posMs: Long = 0L
     @Volatile private var durMs: Long = 0L
     @Volatile private var dragMs: Long = -1L
@@ -43,11 +45,20 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         offsetDpValue = dp
     }
 
+    fun setBarWidthPct(pct: Int) {
+        barWidthPercent = pct.coerceIn(50, 100)
+    }
+
+    fun setBarAlpha(a: Float) {
+        barAlpha = a.coerceIn(0.1f, 1f)
+    }
+
     private var programId = 0
     private var positionHandle = 0
     private var textureCoordHandle = 0
     private var mvpMatrixHandle = 0
     private var textureUniformHandle = 0
+    private var alphaUniformHandle = 0
     private var textureId = 0
 
     private val orthoMatrix = FloatArray(16)
@@ -70,8 +81,9 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         precision mediump float;
         varying vec2 vTextureCoord;
         uniform sampler2D uTexture;
+        uniform float uAlpha;
         void main() {
-          gl_FragColor = texture2D(uTexture, vTextureCoord);
+          gl_FragColor = texture2D(uTexture, vTextureCoord) * uAlpha;
         }
     """.trimIndent()
 
@@ -81,8 +93,30 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         color = Color.WHITE
         textSize = 34f
         typeface = Typeface.DEFAULT_BOLD
-        setShadowLayer(4f, 0f, 2f, Color.BLACK)
     }
+    private val textStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE6000000.toInt()
+        textSize = 34f
+        typeface = Typeface.DEFAULT_BOLD
+        style = Paint.Style.STROKE
+        strokeWidth = 7f
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val bubbleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE60A0F0C.toInt()
+        style = Paint.Style.FILL
+    }
+    private val bubbleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x993CDC84.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+    }
+    private val bubbleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 44f
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val bubbleRect = RectF()
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x99FFFFFF.toInt()
         strokeWidth = 8f
@@ -126,7 +160,7 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         }
 
         val density = context.resources.displayMetrics.density
-        val barWidth = (viewportWidth - 80 * density).coerceAtLeast(120f)
+        val barWidth = (viewportWidth * barWidthPercent / 100f).coerceAtLeast(120f)
         val barHeight = barWidth * BITMAP_H / BITMAP_W
         val left = (viewportWidth - barWidth) / 2f
         val bottom = viewportHeight - offsetDpValue * density
@@ -156,6 +190,7 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         GLES20.glEnableVertexAttribArray(textureCoordHandle)
 
         GLES20.glUniformMatrix4fv(mvpMatrixHandle, 1, false, orthoMatrix, 0)
+        if (alphaUniformHandle != -1) GLES20.glUniform1f(alphaUniformHandle, barAlpha)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
         GLES20.glUniform1i(textureUniformHandle, 1)
@@ -176,12 +211,13 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
             drawnPos = Long.MIN_VALUE
             return
         }
-        val shown = if (dragMs >= 0L) dragMs.coerceIn(0L, dur) else posMs.coerceIn(0L, dur)
+        val dragging = dragMs >= 0L
+        val shown = if (dragging) dragMs.coerceIn(0L, dur) else posMs.coerceIn(0L, dur)
         val frac = (shown.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
 
         val trackLeft = 150f
         val trackRight = BITMAP_W - 150f
-        val centerY = BITMAP_H / 2f
+        val centerY = BAR_TOP + BAR_H / 2f
         canvas.drawLine(trackLeft, centerY, trackRight, centerY, trackPaint)
         val thumbX = trackLeft + (trackRight - trackLeft) * frac
         if (thumbX > trackLeft + 1f) {
@@ -193,9 +229,25 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
         val rightText = fmt(dur)
         val fm = textPaint.fontMetrics
         val baseline = centerY - (fm.ascent + fm.descent) / 2f
+        // Outlined text so the bar stays readable on both bright and dark videos.
+        canvas.drawText(leftText, 14f, baseline, textStrokePaint)
         canvas.drawText(leftText, 14f, baseline, textPaint)
         val rw = textPaint.measureText(rightText)
+        canvas.drawText(rightText, BITMAP_W - 14f - rw, baseline, textStrokePaint)
         canvas.drawText(rightText, BITMAP_W - 14f - rw, baseline, textPaint)
+
+        if (dragging) {
+            val bubbleText = "${fmt(shown)} / ${fmt(dur)}"
+            val tw = bubbleTextPaint.measureText(bubbleText)
+            val bw = (tw + 72f).coerceAtLeast(360f)
+            val bh = 84f
+            bubbleRect.set((BITMAP_W - bw) / 2f, 8f, (BITMAP_W + bw) / 2f, 8f + bh)
+            canvas.drawRoundRect(bubbleRect, 42f, 42f, bubbleBgPaint)
+            canvas.drawRoundRect(bubbleRect, 42f, 42f, bubbleBorderPaint)
+            val bfm = bubbleTextPaint.fontMetrics
+            val bBase = bubbleRect.centerY() - (bfm.ascent + bfm.descent) / 2f
+            canvas.drawText(bubbleText, (BITMAP_W - tw) / 2f, bBase, bubbleTextPaint)
+        }
     }
 
     private fun fmt(ms: Long): String {
@@ -243,6 +295,7 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
             textureCoordHandle = GLES20.glGetAttribLocation(programId, "aTextureCoord")
             mvpMatrixHandle = GLES20.glGetUniformLocation(programId, "uMVPMatrix")
             textureUniformHandle = GLES20.glGetUniformLocation(programId, "uTexture")
+            alphaUniformHandle = GLES20.glGetUniformLocation(programId, "uAlpha")
             GLES20.glUseProgram(programId)
             if (textureUniformHandle != -1) GLES20.glUniform1i(textureUniformHandle, 1)
             GLES20.glUseProgram(0)
@@ -294,6 +347,8 @@ class ProgressBarLayer(private val context: Context) : GLLayer {
 
     companion object {
         private const val BITMAP_W = 1024
-        private const val BITMAP_H = 72
+        private const val BAR_H = 72
+        private const val BITMAP_H = BAR_H + 118 // 118px bubble area above the bar (transparent unless dragging)
+        private const val BAR_TOP = 118f
     }
 }

@@ -197,6 +197,12 @@ class GLVideoRenderer(
         requestRender()
     }
 
+    fun setProgressBarStyle(widthPct: Int, alphaPct: Int) {
+        progressBarLayer.setBarWidthPct(widthPct)
+        progressBarLayer.setBarAlpha(alphaPct / 100f)
+        requestRender()
+    }
+
     fun updateProgressBar(positionMs: Long, durationMs: Long, dragPositionMs: Long = -1L) {
         progressBarLayer.setState(positionMs, durationMs, dragPositionMs)
         requestRender()

@@ -143,6 +143,12 @@ class SettingsActivity : AppCompatActivity() {
         )
         refreshers.add { sortValue.text = sortModeLabel(prefs.getSortMode()) }
         addSwitch(
+            title = "隐藏顶部目录标签",
+            subtitle = "",
+            checked = prefs.isHideFolderChips(),
+            onChange = { checked -> prefs.setHideFolderChips(checked) }
+        )
+        addSwitch(
             title = "自动发现新视频",
             subtitle = "打开 App 时自动扫描已添加的文件夹，把新增视频加入列表（会增加一点扫描耗电）",
             checked = prefs.isAutoDiscoverEnabled(),
@@ -234,6 +240,22 @@ class SettingsActivity : AppCompatActivity() {
             max = 300,
             unit = "dp",
             onChanged = { value -> prefs.setProgressOverlayOffsetDp(value.coerceAtLeast(16)) }
+        )
+        addSeek(
+            title = "进度条宽度",
+            subtitle = "",
+            progress = prefs.getProgressBarWidthPct(),
+            max = 100,
+            unit = "%",
+            onChanged = { value -> prefs.setProgressBarWidthPct(value.coerceIn(50, 100)) }
+        )
+        addSeek(
+            title = "进度条不透明度",
+            subtitle = "",
+            progress = prefs.getProgressBarAlphaPct(),
+            max = 100,
+            unit = "%",
+            onChanged = { value -> prefs.setProgressBarAlphaPct(value.coerceIn(30, 100)) }
         )
         val displayValue = TextView(this).apply { textSize = 13f }
         addClick(
@@ -383,19 +405,33 @@ class SettingsActivity : AppCompatActivity() {
         "added_asc" -> "加入时间旧→新"
         "added_desc" -> "加入时间新→旧"
         "name_asc" -> "文件名 A→Z"
+        "name_desc" -> "文件名 Z→A"
         "mtime_desc" -> "修改时间新→旧"
         "mtime_asc" -> "修改时间旧→新"
+        "duration_desc" -> "时长长→短"
+        "duration_asc" -> "时长短→长"
+        "size_desc" -> "大小大→小"
+        "size_asc" -> "大小小→大"
         else -> "加入时间旧→新"
     }
 
     private fun showSortOrderDialog() {
-        val values = arrayOf("added_asc", "added_desc", "name_asc", "mtime_desc", "mtime_asc")
+        val values = arrayOf(
+            "added_asc", "added_desc", "name_asc", "name_desc",
+            "mtime_desc", "mtime_asc", "duration_desc", "duration_asc",
+            "size_desc", "size_asc"
+        )
         val labels = arrayOf(
             "按加入播放列表的时间（旧→新）",
             "按加入播放列表的时间（新→旧）",
             "按文件名（A→Z）",
+            "按文件名（Z→A）",
             "按视频修改时间（新→旧）",
-            "按视频修改时间（旧→新）"
+            "按视频修改时间（旧→新）",
+            "按时长（长→短）",
+            "按时长（短→长）",
+            "按文件大小（大→小）",
+            "按文件大小（小→大）"
         )
         val cur = values.indexOf(prefs.getSortMode()).coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)

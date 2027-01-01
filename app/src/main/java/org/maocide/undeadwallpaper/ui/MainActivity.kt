@@ -10,10 +10,11 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.SystemClock
+import android.text.TextUtils
 import android.util.Log
 import android.provider.DocumentsContract
-import android.os.Environment
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +24,7 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.PopupWindow
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
@@ -32,7 +34,10 @@ import androidx.recyclerview.widget.GridLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -45,7 +50,8 @@ import org.maocide.undeadwallpaper.data.PreferencesManager
 import org.maocide.undeadwallpaper.data.ProgressStore
 import org.maocide.undeadwallpaper.data.VideoFileManager
 import org.maocide.undeadwallpaper.databinding.ActivityMainRandBinding
-import org.maocide.undeadwallpaper.databinding.ItemFolderBinding
+import org.maocide.undeadwallpaper.databinding.ItemBrowserFolderBinding
+import org.maocide.undeadwallpaper.databinding.ItemBrowserVideoBinding
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 import org.maocide.undeadwallpaper.model.PlaybackMode
@@ -54,6 +60,8 @@ import org.maocide.undeadwallpaper.service.UndeadWallpaperService
 import org.maocide.undeadwallpaper.utils.MediaAnalyzer
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -62,7 +70,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var library: LibraryStore
     private lateinit var videoFileManager: VideoFileManager
     private lateinit var adapter: PlaylistAdapter
-    private lateinit var folderAdapter: FolderGridAdapter
+    private lateinit var browserAdapter: BrowserAdapter
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probingPaths = HashSet<String>()
@@ -77,6 +85,21 @@ class MainActivity : AppCompatActivity() {
     private var hideCompletedFolders: Boolean = false
     private var pendingScrollToCurrent = false
     private var bannerKind = 0
+
+    // MiXplorer-like folder browser state ("全部" view)
+    private lateinit var browserRoot: File
+    private lateinit var browserDir: File
+    private var browserOnlyVideos: Boolean = false
+    private var browserGeneration: Int = 0
+    private var browserUpChip: TextView? = null
+    private var browserPathView: TextView? = null
+    private var browserOnlyChip: TextView? = null
+    private var emptyAction: (() -> Unit)? = null
+    private val browserCoverCache = ConcurrentHashMap<String, String>()
+    private val browserThumbExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "randwall-browser-thumb").apply { isDaemon = true }
+    }
+    private val browserThumbScope = CoroutineScope(SupervisorJob() + browserThumbExecutor.asCoroutineDispatcher())
 
     companion object {
         @Volatile private var lastAutoScanAt = 0L
@@ -98,6 +121,9 @@ class MainActivity : AppCompatActivity() {
         prefs = PreferencesManager(this)
         unplayedOnly = prefs.isUnplayedOnly()
         hideCompletedFolders = prefs.isHideCompletedFolders()
+        browserRoot = Environment.getExternalStorageDirectory()
+        browserDir = browserRoot
+        browserOnlyVideos = prefs.isBrowserOnlyVideos()
         library = LibraryStore(this)
         videoFileManager = VideoFileManager(this)
 
@@ -107,6 +133,8 @@ class MainActivity : AppCompatActivity() {
 
         setupToolbar()
         setupRecycler()
+        setupBrowserBar()
+        setupBackHandler()
         setupListeners()
         setupPermissionBanner()
 
@@ -176,6 +204,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         adapter.shutdown()
+        try { browserThumbScope.cancel() } catch (_: Throwable) {}
+        try { browserThumbExecutor.shutdown() } catch (_: Throwable) {}
     }
 
     // ------------------------------------------------------------------
@@ -293,20 +323,26 @@ class MainActivity : AppCompatActivity() {
         )
         binding.playlistRecycler.layoutManager = GridLayoutManager(this, 4)
         binding.playlistRecycler.adapter = adapter
-        folderAdapter = FolderGridAdapter { tile ->
-            folderFilter = tile.path
-            pendingScrollToCurrent = false
-            rebuildFolderChips()
-            applyFilter()
-            updateSummary()
-        }
+        browserAdapter = BrowserAdapter(
+            onClick = { entry ->
+                if (entry.isFolder) {
+                    enterBrowserDir(entry.file)
+                } else {
+                    val parent = entry.file.parentFile
+                    if (parent != null) applyBrowserFolder(parent, entry.file)
+                }
+            },
+            onLongClick = { entry ->
+                if (entry.isFolder) applyBrowserFolder(entry.file, null)
+            }
+        )
         binding.folderGrid.layoutManager = GridLayoutManager(this, 4)
-        binding.folderGrid.adapter = folderAdapter
+        binding.folderGrid.adapter = browserAdapter
     }
 
     private fun setupListeners() {
         binding.emptyAddBtn.setOnClickListener {
-            startActivity(Intent(this, FolderBrowserActivity::class.java))
+            emptyAction?.invoke() ?: startActivity(Intent(this, FolderBrowserActivity::class.java))
         }
         binding.btnSetWallpaper.setOnClickListener { applyWallpaper() }
         binding.permissionButton.setOnClickListener {
@@ -436,10 +472,12 @@ class MainActivity : AppCompatActivity() {
         if (folderFilter != null && hiddenCompleted.contains(folderFilter)) {
             folderFilter = null
         }
+        val hideChips = prefs.isHideFolderChips()
         for ((path, count) in sorted) {
             val name = if (path.isEmpty()) "(未知目录)" else File(path).name.ifEmpty { path }
             val done = allDoneByFolder[path] == true
             if (hideCompletedFolders && done) continue
+            if (hideChips && path != folderFilter) continue
             val label = "$name ($count${if (done) " ✅" else ""})"
             val chip = AppUtils.makeChip(this, label, folderFilter == path)
             chip.tag = path
@@ -467,53 +505,80 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private data class FolderTile(val path: String, val name: String, val count: Int, val done: Boolean)
+    private data class BrowserEntry(
+        val isFolder: Boolean,
+        val file: File,
+        val name: String,
+        val count: Int = 0,
+        val done: Boolean = false,
+        val coverVideo: File? = null
+    )
 
-    private fun buildFolderTiles(): List<FolderTile> {
-        class Acc(var count: Int = 0, var done: Boolean = true, var visible: Boolean = false)
-        val map = LinkedHashMap<String, Acc>()
+    private class RegisteredInfo {
+        var count: Int = 0
+        var done: Boolean = true
+        var firstVideo: File? = null
+    }
+
+    private fun buildRegisteredInfoMap(): HashMap<String, RegisteredInfo> {
+        val map = HashMap<String, RegisteredInfo>()
         for (row in allRows) {
-            val matchesUnplayed = !unplayedOnly || !row.isWatched || row.isCurrent
-            val acc = map.getOrPut(row.folderPath) { Acc() }
-            acc.count++
-            acc.done = acc.done && row.isFinished
-            if (matchesUnplayed) acc.visible = true
+            val info = map.getOrPut(row.folderPath) { RegisteredInfo() }
+            info.count++
+            info.done = info.done && row.isFinished
+            if (info.firstVideo == null) info.firstVideo = File(row.path)
         }
-        val out = ArrayList<FolderTile>()
-        for ((path, acc) in map) {
-            if (!acc.visible) continue
-            if (hideCompletedFolders && acc.done) continue
-            val name = if (path.isEmpty()) "(未知目录)" else File(path).name.ifEmpty { path }
-            out.add(FolderTile(path, name, acc.count, acc.done))
+        return map
+    }
+
+    private fun countCompletedFolders(): Int {
+        val done = HashMap<String, Boolean>()
+        for (row in allRows) {
+            val key = row.folderPath
+            done[key] = (done[key] ?: true) && row.isFinished
         }
-        return out
+        return done.values.count { it }
+    }
+
+    private fun showEmptyState(title: String, hint: String, buttonText: String?, action: (() -> Unit)?) {
+        binding.emptyView.visibility = View.VISIBLE
+        binding.emptyTitle.text = title
+        if (hint.isEmpty()) {
+            binding.emptyHint.visibility = View.GONE
+        } else {
+            binding.emptyHint.visibility = View.VISIBLE
+            binding.emptyHint.text = hint
+        }
+        emptyAction = action
+        if (buttonText.isNullOrEmpty()) {
+            binding.emptyAddBtn.visibility = View.GONE
+        } else {
+            binding.emptyAddBtn.visibility = View.VISIBLE
+            binding.emptyAddBtn.text = buttonText
+        }
     }
 
     private fun applyFilter() {
         val q = searchQuery
-        val showFolderGrid = folderFilter == null && q.isEmpty()
-        if (showFolderGrid) {
-            val tiles = buildFolderTiles()
-            folderAdapter.submit(tiles)
+        val showBrowser = folderFilter == null && q.isEmpty()
+        if (showBrowser) {
+            binding.browserBar.visibility = View.VISIBLE
+            updateBrowserBar()
             filteredRows = emptyList()
             adapter.submit(emptyList())
             binding.playlistRecycler.visibility = View.GONE
-            binding.emptyHint.visibility = View.GONE
-            if (tiles.isEmpty()) {
-                binding.folderGrid.visibility = View.GONE
-                binding.emptyView.visibility = View.VISIBLE
-                binding.emptyTitle.text = if (allRows.isEmpty()) "还没有视频" else "没有目录"
-            } else {
-                binding.folderGrid.visibility = View.VISIBLE
-                binding.emptyView.visibility = View.GONE
-            }
+            loadBrowserEntries()
             return
         }
+        browserGeneration++
+        binding.browserBar.visibility = View.GONE
         binding.folderGrid.visibility = View.GONE
+
         val filtered = allRows.filter { row ->
             (folderFilter == null || row.folderPath == folderFilter) &&
                     (!unplayedOnly || !row.isWatched || row.isCurrent) &&
                     (q.isEmpty() || row.title.contains(q, ignoreCase = true) ||
+                            row.folderName.contains(q, ignoreCase = true) ||
                             File(row.path).name.contains(q, ignoreCase = true))
         }
         filteredRows = filtered
@@ -521,14 +586,22 @@ class MainActivity : AppCompatActivity() {
 
         if (filtered.isEmpty()) {
             binding.playlistRecycler.visibility = View.GONE
-            binding.emptyView.visibility = View.VISIBLE
-            binding.emptyHint.visibility = View.GONE
-            if (allRows.isEmpty()) {
-                binding.emptyTitle.text = "还没有视频"
-            } else if (q.isNotEmpty()) {
-                binding.emptyTitle.text = "没有匹配的视频"
-            } else {
-                binding.emptyTitle.text = "没有视频"
+            when {
+                q.isNotEmpty() -> showEmptyState("没有匹配的视频", "", "清除搜索") {
+                    searchQuery = ""
+                    applyFilter()
+                    updateSummary()
+                }
+                unplayedOnly -> showEmptyState("没有视频", "仅未播模式下没有可显示的视频", "显示全部") {
+                    unplayedOnly = false
+                    prefs.setUnplayedOnly(false)
+                    rebuildFolderChips()
+                    applyFilter()
+                    updateSummary()
+                }
+                else -> showEmptyState("没有视频", "", "添加文件夹") {
+                    startActivity(Intent(this@MainActivity, FolderBrowserActivity::class.java))
+                }
             }
         } else {
             binding.playlistRecycler.visibility = View.VISIBLE
@@ -541,33 +614,361 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Folder icon grid shown when the "全部" tag is selected. */
-    private inner class FolderGridAdapter(
-        private val onClick: (FolderTile) -> Unit
-    ) : androidx.recyclerview.widget.RecyclerView.Adapter<FolderGridAdapter.Holder>() {
+    // ------------------------------------------------------------------
+    // MiXplorer-like folder browser ("全部" view)
+    // ------------------------------------------------------------------
 
-        private var items: List<FolderTile> = emptyList()
+    private fun setupBrowserBar() {
+        val bar = binding.browserBar
+        bar.removeAllViews()
+        val up = AppUtils.makeChip(this, "↑ 上一级", false).apply {
+            setOnClickListener { browserUp() }
+        }
+        val path = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(0xFF9FB3A6.toInt())
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(AppUtils.dp(this@MainActivity, 6), 0, AppUtils.dp(this@MainActivity, 6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val only = AppUtils.makeChip(this, "只看有视频", false).apply {
+            setOnClickListener { toggleBrowserOnlyVideos() }
+        }
+        val apply = AppUtils.makeChip(this, "设为壁纸", false).apply {
+            setOnClickListener { applyBrowserFolder(browserDir, null) }
+        }
+        bar.addView(up)
+        bar.addView(path)
+        bar.addView(only)
+        bar.addView(apply)
+        browserUpChip = up
+        browserPathView = path
+        browserOnlyChip = only
+        updateBrowserBar()
+    }
 
-        inner class Holder(val binding: ItemFolderBinding) :
-            androidx.recyclerview.widget.RecyclerView.ViewHolder(binding.root)
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (folderFilter == null && searchQuery.isEmpty() && canBrowserUp()) {
+                    enterBrowserDir(browserDir.parentFile!!)
+                } else {
+                    finish()
+                }
+            }
+        })
+    }
 
-        fun submit(newItems: List<FolderTile>) {
+    private fun canBrowserUp(): Boolean {
+        if (!::browserDir.isInitialized || !::browserRoot.isInitialized) return false
+        val parent = browserDir.parentFile ?: return false
+        return browserDir.absolutePath != browserRoot.absolutePath &&
+                (parent.absolutePath == browserRoot.absolutePath ||
+                        parent.absolutePath.startsWith(browserRoot.absolutePath + "/"))
+    }
+
+    private fun browserUp() {
+        if (canBrowserUp()) enterBrowserDir(browserDir.parentFile!!)
+    }
+
+    private fun enterBrowserDir(dir: File) {
+        browserDir = dir
+        updateBrowserBar()
+        loadBrowserEntries()
+        binding.folderGrid.scrollToPosition(0)
+    }
+
+    private fun toggleBrowserOnlyVideos() {
+        browserOnlyVideos = !browserOnlyVideos
+        prefs.setBrowserOnlyVideos(browserOnlyVideos)
+        updateBrowserBar()
+        loadBrowserEntries()
+    }
+
+    private fun updateBrowserBar() {
+        if (!::browserDir.isInitialized) return
+        browserPathView?.text = browserDir.absolutePath
+        browserUpChip?.let { tv ->
+            val enabled = canBrowserUp()
+            tv.isEnabled = enabled
+            tv.alpha = if (enabled) 1f else 0.35f
+        }
+        browserOnlyChip?.let { tv ->
+            tv.text = if (browserOnlyVideos) "只看有视频 ✓" else "只看有视频"
+            tv.setTextColor(if (browserOnlyVideos) 0xFF0A0F0C.toInt() else 0xFFDDEBE1.toInt())
+            val bg = GradientDrawable()
+            bg.cornerRadius = AppUtils.dp(this, 12).toFloat()
+            bg.setColor(if (browserOnlyVideos) 0xFF3CDC84.toInt() else 0xFF1B2620.toInt())
+            if (!browserOnlyVideos) bg.setStroke(AppUtils.dp(this, 1), 0xFF2C3B33.toInt())
+            tv.background = bg
+        }
+    }
+
+    private fun loadBrowserEntries() {
+        if (!::browserDir.isInitialized) return
+        val gen = ++browserGeneration
+        val dir = browserDir
+        val only = browserOnlyVideos
+        val hideDone = hideCompletedFolders
+        val regMap = buildRegisteredInfoMap()
+        binding.folderGrid.visibility = View.VISIBLE
+        binding.emptyView.visibility = View.GONE
+        ioScope.launch {
+            val children = try { dir.listFiles()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
+            // Only "."-prefixed directories/files are hidden; Android, Movies, etc. stay visible.
+            val subDirs = children
+                .filter { it.isDirectory && !it.name.startsWith(".") }
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+            val videos = children
+                .filter { it.isFile && LibraryStore.isVideoFile(it) }
+                .sortedBy { it.name.lowercase(Locale.ROOT) }
+            val entries = ArrayList<BrowserEntry>()
+            for (d in subDirs) {
+                val reg = regMap[d.absolutePath]
+                if (hideDone && reg?.done == true) continue
+                if (only) {
+                    val direct = try {
+                        d.listFiles()?.filter { it.isFile && LibraryStore.isVideoFile(it) } ?: emptyList()
+                    } catch (_: Throwable) { emptyList() }
+                    if (direct.isEmpty()) continue
+                    val cover = reg?.firstVideo?.takeIf { it.isFile }
+                        ?: direct.minByOrNull { it.name.lowercase(Locale.ROOT) }
+                    entries.add(BrowserEntry(true, d, d.name, reg?.count ?: direct.size, reg?.done ?: false, cover))
+                } else {
+                    entries.add(BrowserEntry(true, d, d.name, reg?.count ?: 0, reg?.done ?: false, reg?.firstVideo?.takeIf { it.isFile }))
+                }
+            }
+            for (v in videos) {
+                entries.add(BrowserEntry(false, v, v.name))
+            }
+            withContext(Dispatchers.Main) {
+                if (gen != browserGeneration) return@withContext
+                if (folderFilter != null || searchQuery.isNotEmpty()) return@withContext
+                browserAdapter.submit(entries)
+                if (entries.isEmpty()) {
+                    binding.folderGrid.visibility = View.GONE
+                    showBrowserEmptyState()
+                } else {
+                    binding.folderGrid.visibility = View.VISIBLE
+                    binding.emptyView.visibility = View.GONE
+                }
+            }
+        }
+    }
+
+    private fun showBrowserEmptyState() {
+        val hiddenDone = countCompletedFolders()
+        when {
+            hideCompletedFolders && hiddenDone > 0 -> showEmptyState(
+                "没有可显示的目录",
+                "已隐藏 $hiddenDone 个看完目录",
+                "显示看完目录"
+            ) {
+                hideCompletedFolders = false
+                prefs.setHideCompletedFolders(false)
+                rebuildFolderChips()
+                applyFilter()
+                updateSummary()
+            }
+            browserOnlyVideos -> showEmptyState(
+                "没有找到有视频的文件夹",
+                "当前文件夹里没有直接包含视频的子文件夹",
+                "显示全部文件夹"
+            ) {
+                browserOnlyVideos = false
+                prefs.setBrowserOnlyVideos(false)
+                updateBrowserBar()
+                loadBrowserEntries()
+            }
+            unplayedOnly -> showEmptyState(
+                "没有可显示的目录",
+                "仅未播模式下没有可显示的内容",
+                "显示全部"
+            ) {
+                unplayedOnly = false
+                prefs.setUnplayedOnly(false)
+                rebuildFolderChips()
+                applyFilter()
+                updateSummary()
+            }
+            canBrowserUp() -> showEmptyState(
+                "这个文件夹里没有子文件夹或视频",
+                "",
+                "上一级"
+            ) { browserUp() }
+            else -> showEmptyState("这个文件夹里没有子文件夹或视频", "", null, null)
+        }
+    }
+
+    private fun applyBrowserFolder(folder: File, playFile: File?) {
+        if (!folder.isDirectory) return
+        if (folder.absolutePath == browserRoot.absolutePath) {
+            AppUtils.toast(this, "请进入具体文件夹后再设为壁纸")
+            return
+        }
+        if (!AppUtils.isAllFilesGranted(this)) {
+            AppUtils.toast(this, "请先授予「所有文件访问」权限")
+            AppUtils.openAllFilesSettings(this)
+            return
+        }
+        AppUtils.toast(this, "正在扫描并设为壁纸…")
+        ioScope.launch {
+            val res = try {
+                library.addFolderAndPlay(folder, recursive = true, playFirst = playFile == null)
+            } catch (_: Throwable) { null }
+            if (playFile != null) {
+                try { library.playPath(playFile.absolutePath, emit = true) } catch (_: Throwable) {}
+            }
+            withContext(Dispatchers.Main) {
+                if (res == null) {
+                    AppUtils.toast(this@MainActivity, "添加失败：无法读取目录")
+                } else if (res.totalFound == 0) {
+                    AppUtils.toast(this@MainActivity, "这个文件夹里没有视频")
+                } else {
+                    AppUtils.toast(this@MainActivity, "已设为壁纸：共 ${res.totalFound} 个视频")
+                    folderFilter = folder.absolutePath
+                    pendingScrollToCurrent = playFile != null
+                    refreshUi(scrollToCurrent = playFile != null)
+                }
+            }
+        }
+    }
+
+    private inner class BrowserAdapter(
+        private val onClick: (BrowserEntry) -> Unit,
+        private val onLongClick: (BrowserEntry) -> Unit
+    ) : androidx.recyclerview.widget.RecyclerView.Adapter<androidx.recyclerview.widget.RecyclerView.ViewHolder>() {
+
+        private var items: List<BrowserEntry> = emptyList()
+
+        inner class FolderHolder(val binding: ItemBrowserFolderBinding) :
+            androidx.recyclerview.widget.RecyclerView.ViewHolder(binding.root) {
+            var thumbJob: Job? = null
+        }
+
+        inner class VideoHolder(val binding: ItemBrowserVideoBinding) :
+            androidx.recyclerview.widget.RecyclerView.ViewHolder(binding.root) {
+            var thumbJob: Job? = null
+        }
+
+        fun submit(newItems: List<BrowserEntry>) {
             items = newItems
             notifyDataSetChanged()
         }
 
-        override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): Holder {
-            val b = ItemFolderBinding.inflate(android.view.LayoutInflater.from(parent.context), parent, false)
-            return Holder(b)
-        }
+        override fun getItemViewType(position: Int): Int = if (items[position].isFolder) 0 else 1
 
         override fun getItemCount(): Int = items.size
 
-        override fun onBindViewHolder(holder: Holder, position: Int) {
-            val tile = items[position]
-            holder.binding.folderName.text =
-                "${tile.name}\n(${tile.count}${if (tile.done) " ✅" else ""})"
-            holder.itemView.setOnClickListener { onClick(tile) }
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): androidx.recyclerview.widget.RecyclerView.ViewHolder {
+            val inflater = android.view.LayoutInflater.from(parent.context)
+            return if (viewType == 0) {
+                FolderHolder(ItemBrowserFolderBinding.inflate(inflater, parent, false))
+            } else {
+                VideoHolder(ItemBrowserVideoBinding.inflate(inflater, parent, false))
+            }
+        }
+
+        override fun onViewRecycled(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder) {
+            super.onViewRecycled(holder)
+            when (holder) {
+                is FolderHolder -> { holder.thumbJob?.cancel(); holder.thumbJob = null }
+                is VideoHolder -> { holder.thumbJob?.cancel(); holder.thumbJob = null }
+            }
+        }
+
+        override fun onBindViewHolder(holder: androidx.recyclerview.widget.RecyclerView.ViewHolder, position: Int) {
+            val entry = items[position]
+            when (holder) {
+                is FolderHolder -> {
+                    val b = holder.binding
+                    val path = entry.file.absolutePath
+                    holder.itemView.tag = path
+                    b.browserName.text = if (entry.count > 0) "${entry.name} (${entry.count})" else entry.name
+                    b.browserBadge.visibility = if (entry.done) View.VISIBLE else View.GONE
+                    holder.thumbJob?.cancel()
+                    holder.thumbJob = null
+                    b.browserCover.setImageDrawable(null)
+                    b.browserDefaultIcon.visibility = View.VISIBLE
+                    var cover = entry.coverVideo
+                    if (cover == null) {
+                        val cp = browserCoverCache[entry.file.absolutePath]
+                        if (!cp.isNullOrEmpty()) cover = File(cp)
+                    }
+                    if (cover != null && cover.isFile) {
+                        val cached = videoFileManager.getCachedThumbnail(cover.absolutePath)
+                        if (cached != null && !cached.isRecycled) {
+                            b.browserCover.setImageBitmap(cached)
+                            b.browserDefaultIcon.visibility = View.GONE
+                        } else {
+                            val coverFile = cover
+                            holder.thumbJob = browserThumbScope.launch {
+                                val bmp = try { videoFileManager.getOrLoadThumbnailCached(coverFile, 320, 320) } catch (_: Throwable) { null }
+                                if (bmp != null) {
+                                    withContext(Dispatchers.Main) {
+                                        if (holder.itemView.tag == path) {
+                                            b.browserCover.setImageBitmap(bmp)
+                                            b.browserDefaultIcon.visibility = View.GONE
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (entry.coverVideo == null && !browserCoverCache.containsKey(entry.file.absolutePath)) {
+                        // Lazily look for a direct video in this folder (shallow, only for visible tiles)
+                        // so non-registered folders also get a preview cover without an upfront scan.
+                        holder.thumbJob = browserThumbScope.launch {
+                            val found = try {
+                                entry.file.listFiles()
+                                    ?.filter { it.isFile && LibraryStore.isVideoFile(it) }
+                                    ?.minByOrNull { it.name.lowercase(Locale.ROOT) }
+                            } catch (_: Throwable) { null }
+                            browserCoverCache[entry.file.absolutePath] = found?.absolutePath ?: ""
+                            if (found != null) {
+                                val bmp = try { videoFileManager.getOrLoadThumbnailCached(found, 320, 320) } catch (_: Throwable) { null }
+                                if (bmp != null) {
+                                    withContext(Dispatchers.Main) {
+                                        if (holder.itemView.tag == path) {
+                                            b.browserCover.setImageBitmap(bmp)
+                                            b.browserDefaultIcon.visibility = View.GONE
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    holder.itemView.setOnClickListener { onClick(entry) }
+                    holder.itemView.setOnLongClickListener { onLongClick(entry); true }
+                }
+                is VideoHolder -> {
+                    val b = holder.binding
+                    val path = entry.file.absolutePath
+                    holder.itemView.tag = path
+                    b.browserVideoName.text = entry.name
+                    b.browserVideoDuration.visibility = View.GONE
+                    holder.thumbJob?.cancel()
+                    holder.thumbJob = null
+                    b.browserVideoCover.setImageDrawable(null)
+                    val cached = videoFileManager.getCachedThumbnail(path)
+                    if (cached != null && !cached.isRecycled) {
+                        b.browserVideoCover.setImageBitmap(cached)
+                    } else {
+                        holder.thumbJob = browserThumbScope.launch {
+                            val bmp = try { videoFileManager.getOrLoadThumbnailCached(entry.file, 320, 320) } catch (_: Throwable) { null }
+                            if (bmp != null) {
+                                withContext(Dispatchers.Main) {
+                                    if (holder.itemView.tag == path) {
+                                        b.browserVideoCover.setImageBitmap(bmp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    holder.itemView.setOnClickListener { onClick(entry) }
+                }
+            }
         }
     }
 
@@ -860,13 +1261,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSortOrderDialog() {
-        val values = arrayOf("added_asc", "added_desc", "name_asc", "mtime_desc", "mtime_asc")
+        val values = arrayOf(
+            "added_asc", "added_desc", "name_asc", "name_desc",
+            "mtime_desc", "mtime_asc", "duration_desc", "duration_asc",
+            "size_desc", "size_asc"
+        )
         val labels = arrayOf(
             "按加入播放列表的时间（旧→新）",
             "按加入播放列表的时间（新→旧）",
             "按文件名（A→Z）",
+            "按文件名（Z→A）",
             "按视频修改时间（新→旧）",
-            "按视频修改时间（旧→新）"
+            "按视频修改时间（旧→新）",
+            "按时长（长→短）",
+            "按时长（短→长）",
+            "按文件大小（大→小）",
+            "按文件大小（小→大）"
         )
         val cur = values.indexOf(prefs.getSortMode()).coerceAtLeast(0)
         MaterialAlertDialogBuilder(this)

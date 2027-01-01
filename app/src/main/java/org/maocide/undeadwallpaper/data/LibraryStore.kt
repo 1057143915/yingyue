@@ -132,32 +132,50 @@ class LibraryStore(context: Context) {
     // Ordering / added-at bookkeeping
     // ---------------------------------------------------------------------
 
-    /** Re-sorts the stored playlist according to prefs.getSortMode(). Caller holds lock. */
+    private fun durationOf(vs: VideoSettings): Long =
+        vs.durationMs?.takeIf { it > 0L } ?: MediaMetaStore.get(vs.fileName)?.durationMs?.takeIf { it > 0L } ?: 0L
+
+    private fun comparatorFor(mode: String): Comparator<VideoSettings> = when (mode) {
+        "added_desc" -> compareByDescending<VideoSettings> { AddedAtStore.get(appContext, it.fileName) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "name_asc" -> compareBy<VideoSettings> { File(it.fileName).name.lowercase(Locale.ROOT) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "name_desc" -> compareByDescending<VideoSettings> { File(it.fileName).name.lowercase(Locale.ROOT) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "mtime_desc" -> compareByDescending<VideoSettings> { File(it.fileName).lastModified() }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "mtime_asc" -> compareBy<VideoSettings> { File(it.fileName).lastModified() }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "duration_desc" -> compareByDescending<VideoSettings> { durationOf(it) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "duration_asc" -> compareBy<VideoSettings> { durationOf(it) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "size_desc" -> compareByDescending<VideoSettings> { File(it.fileName).length() }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        "size_asc" -> compareBy<VideoSettings> { File(it.fileName).length() }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+        else -> compareBy<VideoSettings> { AddedAtStore.get(appContext, it.fileName) }
+            .thenBy { it.fileName.lowercase(Locale.ROOT) }
+    }
+
+    /**
+     * Re-sorts the stored playlist: videos stay grouped in folder blocks (folder order =
+     * first occurrence order in the playlist), and only the order inside each folder follows
+     * the selected sort mode. Caller holds lock.
+     */
     private fun sortStoredPlaylistLocked() {
         val list = prefs.getPlaylistSettings()
         if (list.isEmpty()) return
         AddedAtStore.ensureSeeded(appContext, list.map { it.fileName })
-        val sorted = when (prefs.getSortMode()) {
-            "added_desc" -> list.sortedWith(
-                compareByDescending<VideoSettings> { AddedAtStore.get(appContext, it.fileName).toDouble() }
-                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
-            )
-            "name_asc" -> list.sortedWith(
-                compareBy<VideoSettings> { File(it.fileName).name.lowercase(Locale.ROOT) }
-                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
-            )
-            "mtime_desc" -> list.sortedWith(
-                compareByDescending<VideoSettings> { File(it.fileName).lastModified() }
-                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
-            )
-            "mtime_asc" -> list.sortedWith(
-                compareBy<VideoSettings> { File(it.fileName).lastModified() }
-                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
-            )
-            else -> list.sortedWith(
-                compareBy<VideoSettings> { AddedAtStore.get(appContext, it.fileName) }
-                    .thenBy { it.fileName.lowercase(Locale.ROOT) }
-            )
+        val cmp = comparatorFor(prefs.getSortMode())
+        val blocks = LinkedHashMap<String, MutableList<VideoSettings>>()
+        for (vs in list) {
+            val folder = File(vs.fileName).parent ?: ""
+            blocks.getOrPut(folder) { ArrayList() }.add(vs)
+        }
+        val sorted = ArrayList<VideoSettings>(list.size)
+        for (group in blocks.values) {
+            sorted.addAll(group.sortedWith(cmp))
         }
         if (sorted.map { it.fileName } != list.map { it.fileName }) {
             prefs.savePlaylistSettings(sorted)
