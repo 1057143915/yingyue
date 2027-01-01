@@ -462,7 +462,7 @@ class LibraryStore(context: Context) {
      * Removes the entry (and optionally deletes the video file). If it was the active video the
      * next item in the list becomes active and the engine is notified.
      */
-    fun deleteVideoFromLibrary(path: String, deleteFile: Boolean): DeleteResult {
+    fun deleteVideoFromLibrary(path: String, deleteFile: Boolean, emitUriChanged: Boolean = true): DeleteResult {
         val file = File(path)
         var wasActive = false
         var nextPath: String? = null
@@ -515,7 +515,7 @@ class LibraryStore(context: Context) {
             }
         }
         WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
-        if (wasActive) {
+        if (wasActive && emitUriChanged) {
             WallpaperEventBus.emit(WallpaperEvent.VideoUriChanged)
         }
         return DeleteResult(deleted, removed, wasActive, nextPath)

@@ -1110,12 +1110,30 @@ class UndeadWallpaperService : WallpaperService() {
             }
             serviceScope.launch(Dispatchers.IO) {
                 val name = File(path).name
-                val res = libraryStore.deleteVideoFromLibrary(path, deleteFile = true)
-                if (res.error != null) {
-                    showToast("删除失败：${res.error}")
-                } else {
-                    libraryStore.cleanupCachesFor(path)
-                    showToast("已删除：$name")
+                // Deleting via gesture drives the next switch explicitly on the main thread below,
+                // so suppress the generic VideoUriChanged event and avoid a second advance.
+                val res = libraryStore.deleteVideoFromLibrary(path, deleteFile = true, emitUriChanged = false)
+                withContext(Dispatchers.Main) {
+                    if (res.error != null) {
+                        showToast("删除失败：${res.error}")
+                    } else {
+                        libraryStore.cleanupCachesFor(path)
+                        showToast("已删除：$name")
+                        val next = res.nextPath
+                        if (next != null) {
+                            transitionJob?.cancel()
+                            playlistManager.invalidateCache()
+                            pendingSeekPath = null
+                            pendingSeekMs = -1L
+                            prefs.saveActiveVideoUri(PreferencesManager.keyToUri(next))
+                            resetPlaybackTimeline()
+                            loadedVideoUriString = PreferencesManager.keyToUri(next)
+                            processEvent(EngineEvent.UserVideoSelected(isVisible))
+                        } else {
+                            // No remaining playable item (should be rejected by LibraryStore).
+                            processEvent(EngineEvent.InitializeRequested)
+                        }
+                    }
                 }
             }
         }
@@ -1350,6 +1368,11 @@ class UndeadWallpaperService : WallpaperService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_ENDED -> {
+                    if (fsm.state !is EngineState.Ready) return
+                    val endedUri = try {
+                        wallpaperPlayer.getPlayerInstance()?.currentMediaItem?.mediaId
+                    } catch (_: Throwable) { null }
+                    if (endedUri != null && endedUri != loadedVideoUriString) return
                     FileLogger.i(TAG, "Playback ended!")
 
                     // Mark the ended video as watched/finished for the playlist badges.
@@ -1385,6 +1408,9 @@ class UndeadWallpaperService : WallpaperService() {
         @OptIn(UnstableApi::class)
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // Runs on the playback thread and not on the exact frame, so it never decides what GL shows.
+            // Ignore callbacks from the old player while reinitializing after a delete/switch;
+            // otherwise a late transition can overwrite loadedVideoUriString and skip one extra video.
+            if (fsm.state !is EngineState.Ready) return
             val previousUri = loadedVideoUriString
             if (mediaItem == null || mediaItem.mediaId == loadedVideoUriString) return
             // Natural end / playlist loop transition: the previous video was fully watched.
