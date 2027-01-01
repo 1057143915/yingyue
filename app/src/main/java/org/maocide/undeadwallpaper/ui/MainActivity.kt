@@ -72,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private var folderFilter: String? = null
     private var unplayedOnly: Boolean = false
     private var searchQuery: String = ""
+    private var hideCompletedFolders: Boolean = false
     private var pendingScrollToCurrent = false
     private var bannerKind = 0
 
@@ -94,6 +95,7 @@ class MainActivity : AppCompatActivity() {
         }
         prefs = PreferencesManager(this)
         unplayedOnly = prefs.isUnplayedOnly()
+        hideCompletedFolders = prefs.isHideCompletedFolders()
         library = LibraryStore(this)
         videoFileManager = VideoFileManager(this)
 
@@ -403,9 +405,16 @@ class MainActivity : AppCompatActivity() {
         container.addView(allChip)
 
         val sorted = counts.entries.sortedBy { File(it.key).name.lowercase(Locale.ROOT) }
+        val hiddenCompleted = if (hideCompletedFolders) {
+            sorted.filter { allDoneByFolder[it.key] == true }.map { it.key }.toHashSet()
+        } else emptySet()
+        if (folderFilter != null && hiddenCompleted.contains(folderFilter)) {
+            folderFilter = null
+        }
         for ((path, count) in sorted) {
             val name = if (path.isEmpty()) "(未知目录)" else File(path).name.ifEmpty { path }
             val done = allDoneByFolder[path] == true
+            if (hideCompletedFolders && done) continue
             val label = "$name ($count${if (done) " ✓" else ""})"
             val chip = AppUtils.makeChip(this, label, folderFilter == path)
             chip.tag = path
@@ -478,10 +487,11 @@ class MainActivity : AppCompatActivity() {
         val speed = String.format(Locale.ROOT, "%.2f", prefs.getGlobalSpeed()).trimEnd('0').trimEnd('.')
         val curText = if (curIdx >= 0) "当前第 ${curIdx + 1} 个" else "未选当前视频"
         val unplayedLabel = if (unplayedOnly) " · 仅未播" else ""
+        val hideLabel = if (hideCompletedFolders) " · 隐藏看完" else ""
         val searchLabel = if (searchQuery.isNotEmpty()) " · 搜索:$searchQuery" else ""
         // Two small lines instead of the old big title + one long truncated subtitle.
         binding.mainStatusText.text = "$curText · $modeLabel\n" +
-                "显示${displayModeLabel(prefs.getGlobalScalingSetting())} · ${speed}x$unplayedLabel$searchLabel"
+                "显示${displayModeLabel(prefs.getGlobalScalingSetting())} · ${speed}x$unplayedLabel$hideLabel$searchLabel"
     }
 
     // ------------------------------------------------------------------
@@ -676,21 +686,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChipLongPressDialog(folderPath: String?, label: String) {
-        val toggleLabel = if (unplayedOnly) "显示全部" else "仅未播"
-        val clearLabel = if (folderPath == null) "清空播放列表" else "清空该目录"
+        val toggleUnplayed = if (unplayedOnly) "显示全部" else "仅未播"
+        val toggleHide = if (hideCompletedFolders) "显示已看完的目录" else "隐藏已看完的目录"
+        val clearLabel = if (folderPath == null) "清空播放列表（只留当前）" else "清空「$label」的视频"
+        val options = arrayOf(toggleHide, toggleUnplayed, clearLabel)
         MaterialAlertDialogBuilder(this)
             .setTitle(label)
-            .setPositiveButton(toggleLabel) { _, _ ->
-                unplayedOnly = !unplayedOnly
-                prefs.setUnplayedOnly(unplayedOnly)
-                rebuildFolderChips()
-                applyFilter()
-                updateSummary()
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        hideCompletedFolders = !hideCompletedFolders
+                        prefs.setHideCompletedFolders(hideCompletedFolders)
+                        rebuildFolderChips()
+                        applyFilter()
+                        updateSummary()
+                    }
+                    1 -> {
+                        unplayedOnly = !unplayedOnly
+                        prefs.setUnplayedOnly(unplayedOnly)
+                        rebuildFolderChips()
+                        applyFilter()
+                        updateSummary()
+                    }
+                    2 -> {
+                        if (folderPath == null) confirmClearPlaylist() else confirmClearFolder(folderPath, label)
+                    }
+                }
             }
-            .setNegativeButton(clearLabel) { _, _ ->
-                if (folderPath == null) confirmClearPlaylist() else confirmClearFolder(folderPath, label)
-            }
-            .setNeutralButton("取消", null)
+            .setNegativeButton("取消", null)
             .show()
     }
 

@@ -53,6 +53,7 @@ class PreferencesManager(private val context: Context) {
         private const val KEY_PROGRESS_OVERLAY_OFFSET_DP = "rw_progress_overlay_offset_dp"
         private const val KEY_PROGRESS_OVERLAY_MODE = "rw_progress_overlay_mode"
         private const val KEY_UNPLAYED_ONLY = "rw_unplayed_only"
+        private const val KEY_HIDE_COMPLETED_FOLDERS = "rw_hide_completed_folders"
 
         // Process-wide playlist caches (shared by every PreferencesManager instance).
         @Volatile private var cachePaths: List<String>? = null
@@ -345,6 +346,12 @@ class PreferencesManager(private val context: Context) {
             putString(KEY_PROGRESS_OVERLAY_MODE, v)
             putBoolean(KEY_PROGRESS_OVERLAY_ENABLED, v != "off")
         }
+    }
+
+    fun isHideCompletedFolders(): Boolean = sharedPrefs.getBoolean(KEY_HIDE_COMPLETED_FOLDERS, false)
+
+    fun setHideCompletedFolders(hide: Boolean) {
+        sharedPrefs.edit(commit = true) { putBoolean(KEY_HIDE_COMPLETED_FOLDERS, hide) }
     }
 
     fun isUnplayedOnly(): Boolean = sharedPrefs.getBoolean(KEY_UNPLAYED_ONLY, false)
