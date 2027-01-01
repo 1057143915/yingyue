@@ -170,7 +170,7 @@ class LibraryStore(context: Context) {
     // ---------------------------------------------------------------------
 
     private fun durationOf(vs: VideoSettings): Long =
-        vs.durationMs?.takeIf { it > 0L } ?: MediaMetaStore.get(vs.fileName)?.durationMs?.takeIf { it > 0L } ?: 0L
+        vs.durationMs?.takeIf { it > 0L } ?: MediaMetaStore.get(appContext, vs.fileName)?.durationMs?.takeIf { it > 0L } ?: 0L
 
     private fun comparatorFor(mode: String): Comparator<VideoSettings> = when (mode) {
         "added_desc" -> compareByDescending<VideoSettings> { AddedAtStore.get(appContext, it.fileName) }

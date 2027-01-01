@@ -47,6 +47,7 @@ class HomeGestureController(
     private var lastTapAt = 0L
     private var lastTapX = 0f
     private var lastTapY = 0f
+    private var suppressUp = false
 
     private var homeCacheAt = 0L
     private var homeCacheValue = true
@@ -73,6 +74,19 @@ class HomeGestureController(
                 downY = event.y
                 downAt = SystemClock.uptimeMillis()
                 maxPointers = event.pointerCount
+                // Fast double-tap: open on the second finger-down instead of waiting for its up.
+                if (prefs.isGestureEnabled() && prefs.isDoubleTapEnabled() && lastTapAt != 0L) {
+                    val elapsed = downAt - lastTapAt
+                    if (elapsed in 0..700L &&
+                        abs(event.x - lastTapX) < 180f &&
+                        abs(event.y - lastTapY) < 180f
+                    ) {
+                        lastTapAt = 0L
+                        suppressUp = true
+                        callback.onOpenPlaylist()
+                        return
+                    }
+                }
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -85,12 +99,17 @@ class HomeGestureController(
 
             MotionEvent.ACTION_CANCEL -> {
                 down = false
+                suppressUp = false
                 lastTapAt = 0L
             }
 
             MotionEvent.ACTION_UP -> {
                 if (!down) return
                 down = false
+                if (suppressUp) {
+                    suppressUp = false
+                    return
+                }
                 handleUp(event, navigationAllowed)
             }
         }

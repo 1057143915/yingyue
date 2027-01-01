@@ -57,6 +57,7 @@ import org.maocide.undeadwallpaper.databinding.ItemBrowserVideoBinding
 import org.maocide.undeadwallpaper.event.WallpaperEvent
 import org.maocide.undeadwallpaper.event.WallpaperEventBus
 import org.maocide.undeadwallpaper.model.PlaybackMode
+import org.maocide.undeadwallpaper.model.VideoSettings
 import org.maocide.undeadwallpaper.model.ScalingMode
 import org.maocide.undeadwallpaper.service.UndeadWallpaperService
 import org.maocide.undeadwallpaper.utils.MediaAnalyzer
@@ -87,6 +88,8 @@ class MainActivity : AppCompatActivity() {
     private var hideCompletedFolders: Boolean = false
     private var pendingScrollToCurrent = false
     private var bannerKind = 0
+    @Volatile private var lastUiRefreshAt = 0L
+    private var cachedSettingsRef: List<VideoSettings>? = null
 
     // MiXplorer-like folder browser state ("全部" view)
     private lateinit var browserRoot: File
@@ -133,23 +136,39 @@ class MainActivity : AppCompatActivity() {
         val startAt = SystemClock.uptimeMillis()
         binding = ActivityMainRandBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        val tInflate = SystemClock.uptimeMillis()
 
         setupToolbar()
         setupRecycler()
         setupBrowserBar()
+        val tBrowser = SystemClock.uptimeMillis()
         setupBackHandler()
         setupListeners()
         setupPermissionBanner()
+        val tSetup = SystemClock.uptimeMillis()
 
         library.ensureActiveValid(false)
+        val tValid = SystemClock.uptimeMillis()
         if (intent != null && handleShareIntent(intent)) {
             // handled asynchronously
         }
-        refreshUi(scrollToCurrent = true)
-        if (intent?.getBooleanExtra("from_gesture", false) == true) {
-            focusCurrentFolder()
+        val fromGesture = intent?.getBooleanExtra("from_gesture", false) == true
+        if (fromGesture) {
+            // Apply the current folder before the single initial refresh (no duplicate work).
+            val cur = prefs.getActiveVideoKey()
+            val parent = cur?.let { File(it).parent }
+            if (!parent.isNullOrEmpty()) {
+                folderFilter = parent
+                pendingScrollToCurrent = true
+            }
         }
-        val readyMs = SystemClock.uptimeMillis() - startAt
+        refreshUi(scrollToCurrent = !fromGesture)
+        val tRefresh = SystemClock.uptimeMillis()
+        val openAt = intent?.getLongExtra("open_at", 0L) ?: 0L
+        Log.i(
+            "YingYuePerf",
+            "MainActivity onCreate fromGesture=$fromGesture inflate=${tInflate - startAt}ms browserBar=${tBrowser - tInflate}ms setup=${tSetup - tBrowser}ms valid=${tValid - tSetup}ms refresh=${tRefresh - tValid}ms total=${tRefresh - startAt}ms fromGestureLatency=${if (openAt > 0L) SystemClock.uptimeMillis() - openAt else -1}ms"
+        )
     }
 
     private fun focusCurrentFolder() {
@@ -167,11 +186,19 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val openAt = intent.getLongExtra("open_at", 0L)
         if (handleShareIntent(intent)) {
             refreshUi(scrollToCurrent = false)
         } else if (intent.getBooleanExtra("from_gesture", false)) {
+            val cur = prefs.getActiveVideoKey()
+            val parent = cur?.let { File(it).parent }
+            folderFilter = if (!parent.isNullOrEmpty() && allRows.any { it.folderPath == parent }) parent else null
+            pendingScrollToCurrent = true
             refreshUi(scrollToCurrent = true)
-            focusCurrentFolder()
+            Log.i(
+                "YingYuePerf",
+                "MainActivity onNewIntent fromGesture latency=${if (openAt > 0L) SystemClock.uptimeMillis() - openAt else -1}ms"
+            )
         } else {
             refreshUi(scrollToCurrent = true)
         }
@@ -180,7 +207,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updatePermissionBanner()
-        refreshUi(scrollToCurrent = false)
+        // Skip the duplicate full refresh when onCreate/onNewIntent just did one.
+        if (SystemClock.uptimeMillis() - lastUiRefreshAt > 250L) {
+            refreshUi(scrollToCurrent = false)
+        }
         // The wallpaper engine saves the paused position a moment after losing visibility;
         // refresh once more shortly after so the "正在播" item shows the fresh time.
         binding.root.postDelayed({
@@ -395,51 +425,88 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshUi(scrollToCurrent: Boolean) {
         if (isFinishing) return
+        val refreshT0 = SystemClock.uptimeMillis()
         if (scrollToCurrent) pendingScrollToCurrent = true
         val settings = prefs.getPlaylistSettings()
         val activeKey = prefs.getActiveVideoKey()
         val progressAll = ProgressStore.all(this)
-        val rows = ArrayList<PlaylistAdapter.Item>(settings.size)
-        for (vs in settings) {
-            val path = vs.fileName
-            val file = File(path)
-            val progress = progressAll[path] ?: -1L
-            val meta = MediaMetaStore.get(path)
-            val dur = meta?.durationMs?.takeIf { it > 0L } ?: (vs.durationMs ?: 0L)
-            val parent = file.parent ?: ""
-            val folderName = if (parent.isEmpty()) "" else File(parent).name.ifEmpty { parent }
-            val size = when {
-                vs.expectedFileSize != null && vs.expectedFileSize!! > 0L -> vs.expectedFileSize!!
-                file.exists() -> file.length()
-                else -> 0L
+        val reuse = settings === cachedSettingsRef && allRows.size == settings.size
+        val rows: List<PlaylistAdapter.Item>
+        if (reuse) {
+            // Same playlist instance: only refresh fast-changing fields in place (no allocations).
+            for (i in settings.indices) {
+                val path = settings[i].fileName
+                val row = allRows[i]
+                val progress = progressAll[path] ?: -1L
+                val meta = MediaMetaStore.get(this, path)
+                val dur = meta?.durationMs?.takeIf { it > 0L } ?: (settings[i].durationMs ?: 0L)
+                row.durationMs = dur
+                if (meta != null) {
+                    if (meta.width > 0) row.width = meta.width
+                    if (meta.height > 0) row.height = meta.height
+                    if (meta.fps > 0) row.fps = meta.fps
+                }
+                row.progressMs = progress
+                row.isCurrent = path == activeKey
+                row.isWatched = ProgressStore.isWatched(progress)
+                row.isFinished = ProgressStore.isFinished(progress, dur)
             }
-            rows.add(
-                PlaylistAdapter.Item(
-                    path = path,
-                    title = vs.getEffectiveDisplayName(),
-                    folderName = folderName,
-                    folderPath = parent,
-                    durationMs = dur,
-                    width = meta?.width?.takeIf { it > 0 } ?: (vs.width ?: 0),
-                    height = meta?.height?.takeIf { it > 0 } ?: (vs.height ?: 0),
-                    fps = meta?.fps?.takeIf { it > 0 } ?: (vs.fps ?: 0),
-                    sizeBytes = size,
-                    progressMs = progress,
-                    isCurrent = path == activeKey,
-                    isWatched = ProgressStore.isWatched(progress),
-                    isFinished = ProgressStore.isFinished(progress, dur)
+            rows = allRows
+        } else {
+            val built = ArrayList<PlaylistAdapter.Item>(settings.size)
+            for (vs in settings) {
+                val path = vs.fileName
+                val slash = path.lastIndexOf('/')
+                val parent = if (slash > 0) path.substring(0, slash) else ""
+                val folderName = if (parent.isEmpty()) "" else {
+                    val ps = parent.lastIndexOf('/')
+                    if (ps >= 0) parent.substring(ps + 1) else parent
+                }
+                val title = vs.displayName ?: if (slash >= 0) path.substring(slash + 1) else path
+                val progress = progressAll[path] ?: -1L
+                val meta = MediaMetaStore.get(this, path)
+                val dur = meta?.durationMs?.takeIf { it > 0L } ?: (vs.durationMs ?: 0L)
+                built.add(
+                    PlaylistAdapter.Item(
+                        path = path,
+                        title = title,
+                        folderName = folderName,
+                        folderPath = parent,
+                        durationMs = dur,
+                        width = meta?.width?.takeIf { it > 0 } ?: (vs.width ?: 0),
+                        height = meta?.height?.takeIf { it > 0 } ?: (vs.height ?: 0),
+                        fps = meta?.fps?.takeIf { it > 0 } ?: (vs.fps ?: 0),
+                        sizeBytes = vs.expectedFileSize ?: 0L,
+                        progressMs = progress,
+                        isCurrent = path == activeKey,
+                        isWatched = ProgressStore.isWatched(progress),
+                        isFinished = ProgressStore.isFinished(progress, dur)
+                    )
                 )
-            )
+            }
+            rows = built
+            cachedSettingsRef = settings
         }
         allRows = rows
+        val t3 = SystemClock.uptimeMillis()
 
         if (folderFilter != null && rows.none { it.folderPath == folderFilter }) {
             folderFilter = null
         }
 
         rebuildFolderChips()
+        val t4 = SystemClock.uptimeMillis()
         applyFilter()
+        val t5 = SystemClock.uptimeMillis()
         updateSummary()
+        val t6 = SystemClock.uptimeMillis()
+        lastUiRefreshAt = t6
+        if (t6 - refreshT0 > 60L) {
+            Log.i(
+                "YingYuePerf",
+                "refreshUi n=${settings.size} reuse=$reuse rows=${t3 - refreshT0}ms chips=${t4 - t3}ms filter=${t5 - t4}ms summary=${t6 - t5}ms total=${t6 - refreshT0}ms"
+            )
+        }
     }
 
     private fun rebuildFolderChips() {
@@ -1097,22 +1164,34 @@ class MainActivity : AppCompatActivity() {
             try {
                 probeSemaphore.withPermit {
                     val meta = MediaAnalyzer.extractVideoMetadata(path)
+                    val dur = if (meta.durationMs > 0L) meta.durationMs else 0L
                     MediaMetaStore.put(
+                        this@MainActivity,
                         path,
                         org.maocide.undeadwallpaper.data.MediaMeta(
-                            durationMs = if (meta.durationMs > 0L) meta.durationMs else 0L,
+                            durationMs = dur,
                             width = meta.width,
                             height = meta.height,
                             fps = meta.fps
                         )
                     )
+                    withContext(Dispatchers.Main) {
+                        if (!isFinishing && dur > 0L) {
+                            // Update just this row instead of rebuilding the whole list.
+                            adapter.updateMeta(path, dur, meta.width, meta.height, meta.fps)
+                            val row = allRows.firstOrNull { it.path == path }
+                            if (row != null) {
+                                row.durationMs = dur
+                                row.width = meta.width
+                                row.height = meta.height
+                                row.fps = meta.fps
+                            }
+                        }
+                    }
                 }
             } catch (_: Throwable) {
             } finally {
                 synchronized(probingPaths) { probingPaths.remove(path) }
-            }
-            withContext(Dispatchers.Main) {
-                if (!isFinishing) refreshUi(false)
             }
         }
     }
@@ -1559,7 +1638,7 @@ class MainActivity : AppCompatActivity() {
         ioScope.launch {
             val res = library.deleteVideoFromLibrary(path, deleteFile)
             if (!deleteFile) library.cleanupCachesFor(path)
-            MediaMetaStore.remove(path)
+            MediaMetaStore.remove(this@MainActivity, path)
             withContext(Dispatchers.Main) {
                 if (res.error != null) {
                     AppUtils.toast(this@MainActivity, res.error ?: "操作失败")

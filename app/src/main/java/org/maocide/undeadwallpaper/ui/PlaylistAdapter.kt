@@ -40,15 +40,15 @@ class PlaylistAdapter(
         val title: String,
         val folderName: String,
         val folderPath: String,
-        val durationMs: Long,
-        val width: Int,
-        val height: Int,
-        val fps: Int,
+        var durationMs: Long,
+        var width: Int,
+        var height: Int,
+        var fps: Int,
         val sizeBytes: Long,
-        val progressMs: Long,
-        val isCurrent: Boolean,
-        val isWatched: Boolean,
-        val isFinished: Boolean
+        var progressMs: Long,
+        var isCurrent: Boolean,
+        var isWatched: Boolean,
+        var isFinished: Boolean
     )
 
     private val appContext = context.applicationContext
@@ -67,6 +67,24 @@ class PlaylistAdapter(
         items = newItems
         notifyDataSetChanged()
     }
+
+    /** Updates one row's metadata in place without rebuilding the whole list. */
+    fun updateMeta(path: String, metaDurationMs: Long, metaWidth: Int, metaHeight: Int, metaFps: Int) {
+        val idx = items.indexOfFirst { it.path == path }
+        if (idx < 0) return
+        val old = items[idx]
+        if (old.durationMs == metaDurationMs && old.width == metaWidth &&
+            old.height == metaHeight && old.fps == metaFps
+        ) return
+        old.durationMs = metaDurationMs
+        old.width = metaWidth
+        old.height = metaHeight
+        old.fps = metaFps
+        notifyItemChanged(idx)
+    }
+
+    /** Current filtered item for a path, if shown. */
+    fun currentItem(path: String): Item? = items.firstOrNull { it.path == path }
 
     fun shutdown() {
         try {

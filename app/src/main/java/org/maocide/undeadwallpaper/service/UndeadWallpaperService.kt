@@ -99,6 +99,37 @@ class UndeadWallpaperService : WallpaperService() {
         private const val PARALLAX_FRAME_RATE_SETTLE_MS = 250L
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        // Warm up classes used by the playlist screen on a background thread so the first
+        // double-tap open doesn't pay class-loading cost on the main thread.
+        try {
+            Thread {
+                try {
+                    // Load persisted media metadata so the playlist rows don't need probes.
+                    try { org.maocide.undeadwallpaper.data.MediaMetaStore.preload(applicationContext) } catch (_: Throwable) {}
+                    val cls = listOf(
+                        "org.maocide.undeadwallpaper.ui.MainActivity",
+                        "org.maocide.undeadwallpaper.ui.PlaylistAdapter",
+                        "org.maocide.undeadwallpaper.ui.AppUtils",
+                        "org.maocide.undeadwallpaper.databinding.ActivityMainRandBinding",
+                        "org.maocide.undeadwallpaper.databinding.ItemPlaylistVideoBinding",
+                        "androidx.recyclerview.widget.RecyclerView",
+                        "androidx.recyclerview.widget.GridLayoutManager",
+                        "com.google.android.material.dialog.MaterialAlertDialogBuilder",
+                        "androidx.constraintlayout.widget.ConstraintLayout"
+                    )
+                    val loader = javaClass.classLoader
+                    for (name in cls) {
+                        try { Class.forName(name, false, loader) } catch (_: Throwable) {}
+                    }
+                } catch (_: Throwable) {
+                }
+            }.start()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onCreateEngine(): Engine {
         return MyWallpaperEngine()
     }
@@ -1060,7 +1091,9 @@ class UndeadWallpaperService : WallpaperService() {
                                 Intent.FLAG_ACTIVITY_NO_ANIMATION
                     )
                     putExtra("from_gesture", true)
+                    putExtra("open_at", SystemClock.uptimeMillis())
                 }
+                Log.i("YingYuePerf", "startActivity requested")
                 baseContext.startActivity(intent)
             } catch (t: Throwable) {
                 showToast("打开播放列表失败：${t.message}")
