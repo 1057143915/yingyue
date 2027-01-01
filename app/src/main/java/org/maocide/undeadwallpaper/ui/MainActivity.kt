@@ -95,13 +95,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var browserRoot: File
     private lateinit var browserDir: File
     private var browserOnlyVideos: Boolean = false
+    private var hiddenFolders: Set<String> = emptySet()
     private var browserGeneration: Int = 0
     private var browserUpChip: TextView? = null
     private var browserPathView: TextView? = null
     private var browserOnlyChip: TextView? = null
     private var emptyAction: (() -> Unit)? = null
-    private val browserCoverCache = ConcurrentHashMap<String, String>()
-    private val browserFolderVideoCache = ConcurrentHashMap<String, String>()
     private val browserThumbExecutor = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "randwall-browser-thumb").apply { isDaemon = true }
     }
@@ -109,6 +108,17 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         @Volatile private var lastAutoScanAt = 0L
+        // Process-wide browser caches so reopening the list does not re-scan the whole root.
+        private val browserFolderVideoCache = ConcurrentHashMap<String, FolderVideoCacheEntry>()
+        private val browserCoverCache = ConcurrentHashMap<String, BrowserCoverCacheEntry>()
+    }
+
+    private data class FolderVideoCacheEntry(val videoPath: String, val dirModified: Long)
+    private data class BrowserCoverCacheEntry(val videoPath: String, val dirModified: Long)
+
+    private fun clearBrowserCaches() {
+        browserFolderVideoCache.clear()
+        browserCoverCache.clear()
     }
 
     private val speedValues = floatArrayOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
@@ -130,6 +140,7 @@ class MainActivity : AppCompatActivity() {
         browserRoot = Environment.getExternalStorageDirectory()
         browserDir = browserRoot
         browserOnlyVideos = prefs.isBrowserOnlyVideos()
+        hiddenFolders = prefs.getHiddenFolders()
         library = LibraryStore(this)
         videoFileManager = VideoFileManager(this)
 
@@ -224,6 +235,7 @@ class MainActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         if (now - lastAutoScanAt < 5 * 60 * 1000L) return
         lastAutoScanAt = now
+        clearBrowserCaches()
         ioScope.launch {
             val res = try { library.refreshRegisteredFolders() } catch (_: Throwable) { null }
             if (res != null && (res.added > 0 || res.removed > 0)) {
@@ -284,6 +296,7 @@ class MainActivity : AppCompatActivity() {
             "搜索" to R.id.menu_search,
             "排序方式" to R.id.menu_sort_order,
             "全局倍速" to R.id.menu_global_speed,
+            "已隐藏目录" to R.id.menu_hidden_folders,
             "设置" to R.id.menu_settings,
             "关于" to R.id.menu_about
         )
@@ -341,6 +354,7 @@ class MainActivity : AppCompatActivity() {
             R.id.menu_sort_order -> showSortOrderDialog()
             R.id.menu_search -> showSearchDialog()
             R.id.menu_global_speed -> showGlobalSpeedDialog()
+            R.id.menu_hidden_folders -> showHiddenFoldersDialog()
             R.id.menu_settings -> startActivity(Intent(this, SettingsActivity::class.java))
             R.id.menu_about -> showAboutDialog()
         }
@@ -366,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onLongClick = { entry ->
-                if (entry.isFolder) applyBrowserFolder(entry.file, null)
+                if (entry.isFolder) showFolderLongPressDialog(entry)
             }
         )
         binding.folderGrid.layoutManager = GridLayoutManager(this, 4)
@@ -581,7 +595,9 @@ class MainActivity : AppCompatActivity() {
         val name: String,
         val count: Int = 0,
         val done: Boolean = false,
-        val coverVideo: File? = null
+        val coverVideo: File? = null,
+        val totalInPlaylist: Int = 0,
+        val unplayedInPlaylist: Int = 0
     )
 
     private class RegisteredInfo {
@@ -778,12 +794,13 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun findFirstVideoCached(dir: File): File? {
         val path = dir.absolutePath
+        val mod = try { dir.lastModified() } catch (_: Throwable) { 0L }
         val cached = browserFolderVideoCache[path]
-        if (cached != null) {
-            return if (cached.isEmpty()) null else File(cached).takeIf { it.isFile }
+        if (cached != null && cached.dirModified == mod) {
+            return if (cached.videoPath.isEmpty()) null else File(cached.videoPath).takeIf { it.isFile }
         }
         val found = try { LibraryStore.findFirstVideo(dir) } catch (_: Throwable) { null }
-        browserFolderVideoCache[path] = found?.absolutePath ?: ""
+        browserFolderVideoCache[path] = FolderVideoCacheEntry(found?.absolutePath ?: "", mod)
         return found
     }
 
@@ -794,6 +811,8 @@ class MainActivity : AppCompatActivity() {
         val only = browserOnlyVideos
         val hideDone = hideCompletedFolders
         val regMap = buildRegisteredInfoMap()
+        val rowSnapshot = allRows
+        val hiddenSnapshot = hiddenFolders
         binding.folderGrid.visibility = View.VISIBLE
         binding.emptyView.visibility = View.GONE
         ioScope.launch {
@@ -801,7 +820,7 @@ class MainActivity : AppCompatActivity() {
             // Only "."-prefixed directories/files are hidden; Android, Movies, etc. stay visible
             // unless the "only folders with videos" filter hides them.
             val subDirs = children
-                .filter { it.isDirectory && !it.name.startsWith(".") }
+                .filter { it.isDirectory && !it.name.startsWith(".") && !hiddenSnapshot.contains(it.absolutePath) }
                 .sortedBy { it.name.lowercase(Locale.ROOT) }
             val videos = children
                 .filter { it.isFile && LibraryStore.isVideoFile(it) }
@@ -817,12 +836,25 @@ class MainActivity : AppCompatActivity() {
                 resolved.addAll(part)
             }
 
+            fun folderStats(dirPath: String): Pair<Int, Int> {
+                val prefix = if (dirPath.endsWith("/")) dirPath else "$dirPath/"
+                var total = 0
+                var unplayed = 0
+                for (r in rowSnapshot) {
+                    if (r.folderPath == dirPath || r.folderPath.startsWith(prefix)) {
+                        total++
+                        if (!r.isFinished) unplayed++
+                    }
+                }
+                return total to unplayed
+            }
             val entries = ArrayList<BrowserEntry>()
             for ((d, found) in resolved) {
                 val reg = regMap[d.absolutePath]
                 if (hideDone && reg?.done == true) continue
                 val cover = found ?: reg?.firstVideo?.takeIf { it.isFile }
                 if (only && cover == null) continue // folder has no videos (any depth): hide it
+                val (totalInList, unplayedInList) = folderStats(d.absolutePath)
                 entries.add(
                     BrowserEntry(
                         isFolder = true,
@@ -830,7 +862,9 @@ class MainActivity : AppCompatActivity() {
                         name = d.name,
                         count = reg?.count ?: 0,
                         done = reg?.done ?: false,
-                        coverVideo = cover
+                        coverVideo = cover,
+                        totalInPlaylist = totalInList,
+                        unplayedInPlaylist = unplayedInList
                     )
                 )
             }
@@ -896,6 +930,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showFolderLongPressDialog(entry: BrowserEntry) {
+        val options = arrayOf("设为壁纸（含子文件夹）", "隐藏此目录")
+        MaterialAlertDialogBuilder(this)
+            .setTitle(entry.name)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> applyBrowserFolder(entry.file, null)
+                    1 -> hideBrowserFolder(entry.file)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun hideBrowserFolder(folder: File) {
+        prefs.hideFolder(folder.absolutePath)
+        hiddenFolders = prefs.getHiddenFolders()
+        AppUtils.toast(this, "已隐藏「${folder.name}」，可在 ⋮ 菜单的「已隐藏目录」恢复")
+        loadBrowserEntries()
+    }
+
+    private fun showHiddenFoldersDialog() {
+        val paths = prefs.getHiddenFolders().sorted()
+        if (paths.isEmpty()) {
+            AppUtils.toast(this, "没有隐藏的目录")
+            return
+        }
+        val labels = paths.map { p ->
+            val name = File(p).name.ifEmpty { p }
+            "$name\n$p"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("已隐藏目录（点一个恢复显示）")
+            .setItems(labels) { _, which ->
+                val p = paths[which]
+                prefs.unhideFolder(p)
+                hiddenFolders = prefs.getHiddenFolders()
+                AppUtils.toast(this, "已恢复显示「${File(p).name}」")
+                if (folderFilter == null && searchQuery.isEmpty()) loadBrowserEntries()
+            }
+            .setNeutralButton("全部恢复") { _, _ ->
+                prefs.clearHiddenFolders()
+                hiddenFolders = emptySet()
+                AppUtils.toast(this, "已恢复全部隐藏目录")
+                if (folderFilter == null && searchQuery.isEmpty()) loadBrowserEntries()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
     private fun applyBrowserFolder(folder: File, playFile: File?) {
         if (!folder.isDirectory) return
         if (folder.absolutePath == browserRoot.absolutePath) {
@@ -922,6 +1006,7 @@ class MainActivity : AppCompatActivity() {
                     AppUtils.toast(this@MainActivity, "这个文件夹里没有视频")
                 } else {
                     AppUtils.toast(this@MainActivity, "已设为壁纸：共 ${res.totalFound} 个视频")
+                    clearBrowserCaches()
                     folderFilter = folder.absolutePath
                     pendingScrollToCurrent = playFile != null
                     refreshUi(scrollToCurrent = playFile != null)
@@ -980,16 +1065,26 @@ class MainActivity : AppCompatActivity() {
                     val b = holder.binding
                     val path = entry.file.absolutePath
                     holder.itemView.tag = path
-                    b.browserName.text = if (entry.count > 0) "${entry.name} (${entry.count})" else entry.name
+                    b.browserName.text = entry.name
+                    b.browserCount.text = when {
+                        entry.totalInPlaylist > 0 && entry.unplayedInPlaylist > 0 ->
+                            "未播 ${entry.unplayedInPlaylist} / 共 ${entry.totalInPlaylist}"
+                        entry.totalInPlaylist > 0 -> "共 ${entry.totalInPlaylist} · 看完"
+                        else -> ""
+                    }
+                    b.browserCount.visibility = if (entry.totalInPlaylist > 0) View.VISIBLE else View.GONE
                     b.browserBadge.visibility = if (entry.done) View.VISIBLE else View.GONE
                     holder.thumbJob?.cancel()
                     holder.thumbJob = null
                     b.browserCover.setImageDrawable(null)
                     b.browserDefaultIcon.visibility = View.VISIBLE
+                    val dirMod = try { entry.file.lastModified() } catch (_: Throwable) { 0L }
                     var cover = entry.coverVideo
                     if (cover == null) {
-                        val cp = browserCoverCache[entry.file.absolutePath]
-                        if (!cp.isNullOrEmpty()) cover = File(cp)
+                        val cp = browserCoverCache[path]
+                        if (cp != null && cp.dirModified == dirMod && cp.videoPath.isNotEmpty()) {
+                            cover = File(cp.videoPath).takeIf { it.isFile }
+                        }
                     }
                     if (cover != null && cover.isFile) {
                         val cached = videoFileManager.getCachedThumbnail(cover.absolutePath)
@@ -1010,7 +1105,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-                    } else if (entry.coverVideo == null && !browserCoverCache.containsKey(entry.file.absolutePath)) {
+                    } else if (entry.coverVideo == null && browserCoverCache[path]?.dirModified != dirMod) {
                         // Lazily look for a direct video in this folder (shallow, only for visible tiles)
                         // so non-registered folders also get a preview cover without an upfront scan.
                         holder.thumbJob = browserThumbScope.launch {
@@ -1019,7 +1114,7 @@ class MainActivity : AppCompatActivity() {
                                     ?.filter { it.isFile && LibraryStore.isVideoFile(it) }
                                     ?.minByOrNull { it.name.lowercase(Locale.ROOT) }
                             } catch (_: Throwable) { null }
-                            browserCoverCache[entry.file.absolutePath] = found?.absolutePath ?: ""
+                            browserCoverCache[path] = BrowserCoverCacheEntry(found?.absolutePath ?: "", dirMod)
                             if (found != null) {
                                 val bmp = try { videoFileManager.getOrLoadThumbnailCached(found, 320, 320) } catch (_: Throwable) { null }
                                 if (bmp != null) {
@@ -1078,11 +1173,12 @@ class MainActivity : AppCompatActivity() {
         val speed = String.format(Locale.ROOT, "%.2f", prefs.getGlobalSpeed()).trimEnd('0').trimEnd('.')
         val curText = if (curIdx >= 0) "当前第 ${curIdx + 1} 个" else "未选当前视频"
         val unplayedLabel = if (unplayedOnly) " · 仅未播" else ""
+        val skipLabel = if (prefs.isSkipFinishedPlayback()) " · 跳过看完" else ""
         val hideLabel = if (hideCompletedFolders) " · 隐藏看完" else ""
         val searchLabel = if (searchQuery.isNotEmpty()) " · 搜索:$searchQuery" else ""
         // Two small lines instead of the old big title + one long truncated subtitle.
         binding.mainStatusText.text = "$curText · $modeLabel\n" +
-                "显示${displayModeLabel(prefs.getGlobalScalingSetting())} · ${speed}x$unplayedLabel$hideLabel$searchLabel"
+                "显示${displayModeLabel(prefs.getGlobalScalingSetting())} · ${speed}x$unplayedLabel$skipLabel$hideLabel$searchLabel"
     }
 
     // ------------------------------------------------------------------
@@ -1197,9 +1293,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshScan() {
+        clearBrowserCaches()
         val folders = prefs.getRegisteredFolders()
         if (folders.isEmpty()) {
             AppUtils.toast(this, "还没有登记过的文件夹，请先添加文件夹")
+            if (folderFilter == null && searchQuery.isEmpty()) loadBrowserEntries()
             return
         }
         ioScope.launch {
@@ -1635,6 +1733,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun removeFromPlaylist(path: String, deleteFile: Boolean) {
+        clearBrowserCaches()
         ioScope.launch {
             val res = library.deleteVideoFromLibrary(path, deleteFile)
             if (!deleteFile) library.cleanupCachesFor(path)
@@ -1689,34 +1788,55 @@ class MainActivity : AppCompatActivity() {
         if (uris.isEmpty() && texts.isEmpty()) return false
 
         ioScope.launch {
-            var message: String? = null
-            var anyAdded = false
+            val localVideos = ArrayList<File>()
+            val folders = ArrayList<File>()
+            val contentUris = ArrayList<Uri>()
+            fun addUri(u: Uri) {
+                when (u.scheme?.lowercase(Locale.ROOT)) {
+                    "file" -> {
+                        val f = u.path?.let { File(it) } ?: return
+                        if (f.isDirectory) folders.add(f)
+                        else if (f.isFile && LibraryStore.isVideoFile(f)) localVideos.add(f)
+                    }
+                    "content" -> contentUris.add(u)
+                }
+            }
+            for (u in uris) addUri(u)
+            // Security: only content:// URIs from text are considered; raw paths/file URIs in
+            // EXTRA_TEXT from other apps are ignored so they cannot silently change the playlist.
             for (t in texts) {
                 val trimmed = t.trim()
-                val file: File? = when {
-                    trimmed.startsWith("file://") -> try { Uri.parse(trimmed).path?.let { File(it) } } catch (_: Throwable) { null }
-                    trimmed.startsWith("/") -> File(trimmed)
-                    else -> null
-                }
-                if (file != null) {
-                    val msg = addLocalFileOrFolder(file)
-                    if (msg != null) { message = msg; anyAdded = true }
-                } else if (trimmed.startsWith("content://")) {
-                    val msg = addContentUri(Uri.parse(trimmed))
-                    if (msg != null) { message = msg; anyAdded = true }
+                if (trimmed.startsWith("content://", ignoreCase = true)) {
+                    try { Uri.parse(trimmed).let { if (DocumentsContract.isTreeUri(it) || (contentResolver.getType(it) ?: "").startsWith("video/")) contentUris.add(it) } } catch (_: Throwable) {}
                 }
             }
-            for (u in uris) {
-                val msg = when (u.scheme?.lowercase(Locale.ROOT)) {
-                    "file" -> u.path?.let { addLocalFileOrFolder(File(it)) }
-                    "content" -> addContentUri(u)
-                    else -> null
+            val treeFolders = ArrayList<File>()
+            val videoContentUris = ArrayList<Uri>()
+            for (u in contentUris) {
+                try {
+                    if (DocumentsContract.isTreeUri(u)) {
+                        treeUriToFolder(u)?.let { if (it.isDirectory) treeFolders.add(it) }
+                    } else {
+                        val mime = contentResolver.getType(u) ?: ""
+                        if (mime.startsWith("video/") || mime.isEmpty()) videoContentUris.add(u)
+                    }
+                } catch (_: Throwable) {
                 }
-                if (msg != null) { message = msg; anyAdded = true }
+            }
+            folders.addAll(treeFolders)
+            val imported = if (videoContentUris.isNotEmpty()) {
+                try { library.importContentUris(videoContentUris) } catch (_: Throwable) { emptyList() }
+            } else emptyList()
+            val allFiles = ArrayList<File>(localVideos.size + imported.size)
+            allFiles.addAll(localVideos)
+            allFiles.addAll(imported)
+            val res = if (allFiles.isEmpty() && folders.isEmpty()) null else {
+                try { library.addSourcesAndPlay(allFiles, folders, playFirst = true) } catch (_: Throwable) { null }
             }
             withContext(Dispatchers.Main) {
-                if (anyAdded) {
-                    AppUtils.toast(this@MainActivity, message ?: "已加入播放列表并开始播放")
+                if (res != null && res.totalFound > 0) {
+                    AppUtils.toast(this@MainActivity, "已加入播放列表并开始播放（共 ${res.totalFound} 个视频）")
+                    clearBrowserCaches()
                     val cur = prefs.getActiveVideoKey()
                     val parent = cur?.let { File(it).parent }
                     if (parent != null && allRows.any { it.folderPath == parent } || prefs.getPlaylistSettings().any { File(it.fileName).parent == parent }) {
@@ -1724,40 +1844,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     refreshUi(scrollToCurrent = true)
                 } else {
-                    AppUtils.toast(this@MainActivity, "没有识别到可用的视频或文件夹路径")
+                    AppUtils.toast(this@MainActivity, "没有识别到可用的视频或文件夹")
                 }
             }
         }
         return true
-    }
-
-    private fun addLocalFileOrFolder(file: File): String? {
-        if (!file.exists()) return null
-        return if (file.isDirectory) {
-            val res = library.addFolderAndPlay(file, recursive = true, playFirst = true)
-            if (res.totalFound == 0) "目录下没有视频文件" else "已加入目录「${file.name}」${res.totalFound} 个视频，开始播放第 1 个"
-        } else if (LibraryStore.isVideoFile(file)) {
-            val res = library.addFilesAndPlay(listOf(file), playFirst = true)
-            "已加入 ${res.totalFound} 个视频并切到该路径"
-        } else {
-            null
-        }
-    }
-
-    private fun addContentUri(uri: Uri): String? {
-        return try {
-            val mime = contentResolver.getType(uri) ?: ""
-            if (mime.startsWith("video/")) {
-                val res = library.importContentAndPlay(uri, playFirst = true)
-                if (res.totalFound == 0) "导入视频失败" else "已导入 1 个视频并开始播放"
-            } else {
-                // Maybe a folder tree uri
-                val folder = treeUriToFolder(uri)
-                if (folder != null && folder.isDirectory) addLocalFileOrFolder(folder) else null
-            }
-        } catch (_: Throwable) {
-            null
-        }
     }
 
     private fun getStreamUri(intent: Intent): Uri? {

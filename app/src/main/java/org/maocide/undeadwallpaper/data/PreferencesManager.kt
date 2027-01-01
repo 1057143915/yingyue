@@ -63,6 +63,8 @@ class PreferencesManager(private val context: Context) {
         private const val KEY_BROWSER_ONLY_VIDEOS = "rw_browser_only_videos"
         private const val KEY_PROGRESS_BAR_WIDTH = "rw_progress_bar_width"
         private const val KEY_PROGRESS_BAR_ALPHA = "rw_progress_bar_alpha"
+        private const val KEY_SKIP_FINISHED_PLAYBACK = "rw_skip_finished_playback"
+        private const val KEY_HIDDEN_FOLDERS = "rw_hidden_folders"
 
         // Process-wide playlist caches (shared by every PreferencesManager instance).
         @Volatile private var cachePaths: List<String>? = null
@@ -387,6 +389,50 @@ class PreferencesManager(private val context: Context) {
 
     fun setUnplayedOnly(enabled: Boolean) {
         sharedPrefs.edit(commit = true) { putBoolean(KEY_UNPLAYED_ONLY, enabled) }
+    }
+
+    fun isSkipFinishedPlayback(): Boolean =
+        sharedPrefs.getBoolean(KEY_SKIP_FINISHED_PLAYBACK, false)
+
+    fun setSkipFinishedPlayback(enabled: Boolean) {
+        sharedPrefs.edit { putBoolean(KEY_SKIP_FINISHED_PLAYBACK, enabled) }
+    }
+
+    /** Manually hidden folders in the "全部" browser (absolute paths). */
+    fun getHiddenFolders(): Set<String> {
+        val raw = sharedPrefs.getString(KEY_HIDDEN_FOLDERS, null) ?: return emptySet()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            val out = LinkedHashSet<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val v = arr.optString(i, "")
+                if (v.isNotEmpty()) out.add(v)
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun saveHiddenFolders(paths: Set<String>) {
+        val arr = org.json.JSONArray()
+        for (p in paths) arr.put(p)
+        sharedPrefs.edit(commit = true) { putString(KEY_HIDDEN_FOLDERS, arr.toString()) }
+    }
+
+    fun hideFolder(path: String) {
+        if (path.isEmpty()) return
+        val set = getHiddenFolders().toMutableSet()
+        if (set.add(path)) saveHiddenFolders(set)
+    }
+
+    fun unhideFolder(path: String) {
+        val set = getHiddenFolders().toMutableSet()
+        if (set.remove(path)) saveHiddenFolders(set)
+    }
+
+    fun clearHiddenFolders() {
+        sharedPrefs.edit(commit = true) { remove(KEY_HIDDEN_FOLDERS) }
     }
 
     fun isProgressOverlayEnabled(): Boolean = getProgressOverlayMode() != "off"

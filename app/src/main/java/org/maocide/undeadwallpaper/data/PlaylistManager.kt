@@ -76,6 +76,15 @@ class PlaylistManager(
         File(key).isFile
     }
 
+    private fun isFinishedPath(key: String): Boolean {
+        if (key.isEmpty()) return false
+        val progress = ProgressStore.get(context, key)
+        val dur = prefs.getVideoSettings(key).durationMs?.takeIf { it > 0L }
+            ?: MediaMetaStore.get(context, key)?.durationMs?.takeIf { it > 0L }
+            ?: 0L
+        return ProgressStore.isFinished(progress, dur)
+    }
+
     private fun getShuffleOrder(playlistSize: Int): List<Int> {
         if (shuffledIndices == null || shuffledForSize != playlistSize) {
             regenerateShuffleOrder(playlistSize)
@@ -104,6 +113,13 @@ class PlaylistManager(
 
         val chunkUris = mutableListOf<String>()
         chunkUris.add(currentUri)
+        // When skipping finished videos, transition one-by-one so every next item goes through
+        // getNextUri() and can skip finished entries instead of preloading them in a chunk.
+        if (prefs.isSkipFinishedPlayback() &&
+            (playbackMode == PlaybackMode.LOOP_ALL || playbackMode == PlaybackMode.SHUFFLE)
+        ) {
+            return chunkUris
+        }
 
         if (playbackMode != PlaybackMode.LOOP_ALL && playbackMode != PlaybackMode.SHUFFLE) {
             return chunkUris
@@ -175,6 +191,19 @@ class PlaylistManager(
         }
 
         val currentPositionInSequence = sequenceOrder.indexOf(currentIndex).takeIf { it != -1 } ?: 0
+        if (prefs.isSkipFinishedPlayback() &&
+            (playbackMode == PlaybackMode.LOOP_ALL || playbackMode == PlaybackMode.SHUFFLE)
+        ) {
+            val currentKey = PreferencesManager.uriToKey(currentUri)
+            for (step in 1 until playlistUris.size) {
+                val wrapped = (currentPositionInSequence + step) % playlistUris.size
+                val candidate = playlistUris[sequenceOrder[wrapped]]
+                val candidateKey = PreferencesManager.uriToKey(candidate)
+                if (candidateKey != currentKey && !isFinishedPath(candidateKey)) {
+                    return candidate
+                }
+            }
+        }
         val nextPositionInSequence = currentPositionInSequence + 1
 
         if (nextPositionInSequence >= playlistUris.size) {
@@ -201,6 +230,19 @@ class PlaylistManager(
             (0 until playlistUris.size).toList()
         }
         val pos = sequenceOrder.indexOf(currentIndex).takeIf { it != -1 } ?: 0
+        if (prefs.isSkipFinishedPlayback() &&
+            (playbackMode == PlaybackMode.LOOP_ALL || playbackMode == PlaybackMode.SHUFFLE)
+        ) {
+            val currentKey = PreferencesManager.uriToKey(currentUri)
+            for (step in 1 until playlistUris.size) {
+                val wrapped = (pos - step + playlistUris.size * 2) % playlistUris.size
+                val candidate = playlistUris[sequenceOrder[wrapped]]
+                val candidateKey = PreferencesManager.uriToKey(candidate)
+                if (candidateKey != currentKey && !isFinishedPath(candidateKey)) {
+                    return candidate
+                }
+            }
+        }
         val prevPos = (pos - 1 + playlistUris.size) % playlistUris.size
         return playlistUris[sequenceOrder[prevPos]]
     }

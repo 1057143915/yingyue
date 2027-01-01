@@ -29,21 +29,22 @@ class SeekTouchStrip(
     private var root: FrameLayout? = null
     private var params: WindowManager.LayoutParams? = null
     private var screenWidth = 0
+    private var screenHeight = 0
     private var density = 1f
     private var dragging = false
     private var lastFraction = 0f
 
     fun show(offsetDp: Int) {
         if (wm == null) return
-        if (attached) {
+        density = appContext.resources.displayMetrics.density
+        screenWidth = appContext.resources.displayMetrics.widthPixels
+        screenHeight = appContext.resources.displayMetrics.heightPixels
+        if (attached && root != null && params != null) {
             updateLayout(offsetDp)
             return
         }
         try {
-            density = appContext.resources.displayMetrics.density
-            screenWidth = appContext.resources.displayMetrics.widthPixels
-            val widthPx = (screenWidth - (8 * density)).toInt().coerceAtLeast(200)
-            val heightPx = (48 * density).toInt()
+            val (left, right, heightPx, bottomOffset) = computeGeometry(offsetDp) ?: return
             val view = FrameLayout(appContext).apply {
                 // Nearly transparent (not fully 0) so MIUI always treats the window as touchable.
                 setBackgroundColor(0x01000000)
@@ -51,7 +52,7 @@ class SeekTouchStrip(
                 setOnTouchListener { _, ev -> handleTouch(ev) }
             }
             val lp = WindowManager.LayoutParams(
-                widthPx,
+                (right - left).toInt().coerceAtLeast(1),
                 heightPx,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -59,8 +60,9 @@ class SeekTouchStrip(
                         WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-                y = ((offsetDp - 10).coerceAtLeast(2) * density).toInt()
+                gravity = Gravity.BOTTOM or Gravity.START
+                x = left.toInt()
+                y = bottomOffset
             }
             wm.addView(view, lp)
             root = view
@@ -72,11 +74,39 @@ class SeekTouchStrip(
         }
     }
 
+    /** Geometry of the visible track only, so taps outside the track are never intercepted. */
+    private fun computeGeometry(offsetDp: Int): TrackGeometry? {
+        if (screenWidth <= 0 || screenHeight <= 0) return null
+        val pct = getWidthPercent().coerceIn(50, 100)
+        val barWidth = (screenWidth * pct / 100f).coerceAtLeast(120f)
+        val barLeft = (screenWidth - barWidth) / 2f
+        val trackLeft = barLeft + barWidth * (150f / 1024f)
+        val trackRight = barLeft + barWidth * (874f / 1024f)
+        if (trackRight <= trackLeft) return null
+        val heightPx = (44f * density).toInt().coerceAtLeast(1)
+        // Track center sits slightly above the bitmap bottom (centerY = 154/190 of bitmap height).
+        val barBottomFromBottom = offsetDp * density
+        val trackCenterFromBottom = barBottomFromBottom - barWidth * (36f / 1024f)
+        val bottomOffset = (trackCenterFromBottom - heightPx / 2f).toInt().coerceAtLeast(0)
+        return TrackGeometry(trackLeft, trackRight, heightPx, bottomOffset)
+    }
+
+    private data class TrackGeometry(
+        val left: Float,
+        val right: Float,
+        val heightPx: Int,
+        val bottomOffset: Int
+    )
+
     private fun updateLayout(offsetDp: Int) {
         val lp = params ?: return
-        val newY = ((offsetDp - 10).coerceAtLeast(2) * density).toInt()
-        if (lp.y != newY) {
-            lp.y = newY
+        val (left, right, heightPx, bottomOffset) = computeGeometry(offsetDp) ?: return
+        val newWidth = (right - left).toInt().coerceAtLeast(1)
+        if (lp.x != left.toInt() || lp.y != bottomOffset || lp.width != newWidth || lp.height != heightPx) {
+            lp.x = left.toInt()
+            lp.y = bottomOffset
+            lp.width = newWidth
+            lp.height = heightPx
             try { root?.let { wm?.updateViewLayout(it, lp) } } catch (_: Throwable) {}
         }
     }
@@ -102,7 +132,7 @@ class SeekTouchStrip(
         params = null
     }
 
-    /** Maps raw X onto the visual track (150..874 of the 1024-wide bar bitmap, 80dp side margin). */
+    /** Maps raw X onto the visual track (150..874 of the 1024-wide bar bitmap). */
     private fun fractionForX(rawX: Float): Float {
         if (screenWidth <= 0 || density <= 0f) return 0f
         val pct = getWidthPercent().coerceIn(50, 100)

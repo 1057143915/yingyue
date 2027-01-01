@@ -348,34 +348,103 @@ class LibraryStore(context: Context) {
 
     /** Copies a content:// video into app-private external storage and adds it to the playlist. */
     fun importContentAndPlay(uri: Uri, playFirst: Boolean = true): AddResult {
+        val imported = importContentUris(listOf(uri))
+        if (imported.isEmpty()) {
+            return AddResult(0, 0, 0, null, "")
+        }
+        return addFilesAndPlay(imported, playFirst)
+    }
+
+    /**
+     * Copies every content:// video to app-private storage with a unique name (never overwrites an
+     * existing import; writes to a .part temp file first, then renames atomically).
+     */
+    fun importContentUris(uris: List<Uri>): List<File> {
         val dir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES), "imported")
         if (!dir.exists()) dir.mkdirs()
-        var name = "video_${System.currentTimeMillis()}.mp4"
+        val out = ArrayList<File>()
+        for (uri in uris) {
+            val file = importOne(uri, dir) ?: continue
+            out.add(file)
+        }
+        return out
+    }
+
+    private fun importOne(uri: Uri, dir: File): File? {
+        var displayName = "video_${System.currentTimeMillis()}.mp4"
         try {
             appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     if (idx >= 0) {
                         val n = c.getString(idx)
-                        if (!n.isNullOrBlank()) name = n.replace('/', '_')
+                        if (!n.isNullOrBlank()) displayName = n
                     }
                 }
             }
         } catch (_: Throwable) {
         }
-        val outFile = File(dir, name)
-        val ok = try {
-            appContext.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(outFile).use { out -> input.copyTo(out, 256 * 1024) }
-            } != null
+        val clean = displayName.replace('/', '_').replace('\\', '_').replace('\u0000', '_').trim()
+            .ifEmpty { "video.mp4" }
+        val dot = clean.lastIndexOf('.')
+        val ext = if (dot > 0 && clean.length - dot <= 10) clean.substring(dot) else ".mp4"
+        if (!isVideoName("video$ext")) return null
+        val base = (if (dot > 0) clean.substring(0, dot) else clean).take(60).ifEmpty { "video" }
+        val stamp = System.currentTimeMillis()
+        var outFile: File? = null
+        for (i in 0 until 1000) {
+            val candidate = File(dir, if (i == 0) "${base}_$stamp$ext" else "${base}_${stamp}_$i$ext")
+            if (!candidate.exists()) {
+                outFile = candidate
+                break
+            }
+        }
+        val target = outFile ?: return null
+        val tmp = File(dir, ".${target.name}.part")
+        try {
+            if (tmp.exists()) tmp.delete()
+            val ok = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmp).use { out -> input.copyTo(out, 256 * 1024) }
+                true
+            } ?: false
+            if (!ok || !tmp.isFile || tmp.length() == 0L) {
+                try { tmp.delete() } catch (_: Throwable) {}
+                return null
+            }
+            if (!tmp.renameTo(target)) {
+                // Rename normally succeeds in the same dir; if not, copy into a new unique name.
+                try { tmp.delete() } catch (_: Throwable) {}
+                return null
+            }
+            return target
         } catch (_: Throwable) {
-            false
+            try { tmp.delete() } catch (_: Throwable) {}
+            return null
         }
-        if (!ok || !outFile.isFile || outFile.length() == 0L) {
-            try { outFile.delete() } catch (_: Throwable) {}
-            return AddResult(0, 0, 0, null, dir.absolutePath)
+    }
+
+    /**
+     * Replaces the playlist with videos from the given files/folders in one transaction.
+     * A single folder keeps its registered-folder metadata; multiple sources are merged once.
+     */
+    fun addSourcesAndPlay(files: List<File>, folders: List<File>, playFirst: Boolean = true): AddResult {
+        if (folders.size == 1 && files.isEmpty()) {
+            return addFolderAndPlay(folders[0], recursive = true, playFirst = playFirst)
         }
-        return addFilesAndPlay(listOf(outFile), playFirst)
+        val merged = LinkedHashMap<String, File>()
+        for (f in files) {
+            if (isVideoFile(f)) merged.putIfAbsent(f.absolutePath, f)
+        }
+        for (d in folders) {
+            if (!d.isDirectory) continue
+            for (f in scanVideos(d, recursive = true)) {
+                merged.putIfAbsent(f.absolutePath, f)
+                if (merged.size >= MAX_ADD) break
+            }
+            if (merged.size >= MAX_ADD) break
+        }
+        if (merged.isEmpty()) return AddResult(0, 0, 0, null, "")
+        return addFilesAndPlay(merged.values.take(MAX_ADD), playFirst)
     }
 
     /** Sets the active video; optionally starts playback at [seekMs]. */

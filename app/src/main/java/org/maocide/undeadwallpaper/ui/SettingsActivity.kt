@@ -134,6 +134,15 @@ class SettingsActivity : AppCompatActivity() {
             checked = prefs.isProgressEnabled(),
             onChange = { checked -> prefs.setProgressEnabled(checked) }
         )
+        addSwitch(
+            title = "播放时跳过已看完",
+            subtitle = "开启后循环播放会自动跳过已看完的视频；全部看完后照常循环",
+            checked = prefs.isSkipFinishedPlayback(),
+            onChange = { checked ->
+                prefs.setSkipFinishedPlayback(checked)
+                WallpaperEventBus.emit(WallpaperEvent.PlaybackModeChanged)
+            }
+        )
         val sortValue = TextView(this).apply { textSize = 13f }
         addClick(
             title = "播放列表排序",
