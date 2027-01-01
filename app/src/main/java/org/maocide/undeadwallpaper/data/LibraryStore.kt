@@ -206,61 +206,56 @@ class LibraryStore(context: Context) {
     }
 
     /**
-     * Appends all videos of [folder] to the playlist and plays the first one.
-     * Existing entries keep their order and per-video settings.
+     * Replaces the whole playlist with the videos of [folder] (one active source only) and
+     * plays the first one. Existing per-video settings for matching paths are kept; playback
+     * progress is never cleared. If the folder has no videos the old playlist is left untouched.
      */
     fun addFolderAndPlay(folder: File, recursive: Boolean, playFirst: Boolean = true): AddResult {
         val files = scanVideos(folder, recursive)
-        val toAdd = ArrayList<File>()
+        if (files.isEmpty()) {
+            return AddResult(0, 0, 0, null, folder.absolutePath)
+        }
+        var added = 0
         var already = 0
         var firstPath: String? = null
         synchronized(lock) {
-            val current = prefs.getPlaylistSettings().toMutableList()
-            AddedAtStore.ensureSeeded(appContext, current.map { it.fileName })
+            val old = prefs.getPlaylistSettings()
+            val oldMap = HashMap<String, VideoSettings>()
+            old.forEach { oldMap[it.fileName] = it }
+            val newList = ArrayList<VideoSettings>(files.size)
+            val seen = HashSet<String>()
             val newPaths = ArrayList<String>()
-            val existing = HashMap<String, Int>()
-            current.forEachIndexed { index, vs -> existing[vs.fileName] = index }
             for (f in files) {
                 val path = f.absolutePath
-                val idx = existing[path]
-                if (idx != null) {
+                if (!seen.add(path)) continue
+                val prev = oldMap[path]
+                if (prev != null) {
                     already++
-                    // Keep recorded size in sync so the engine's sanity check passes.
-                    val old = current[idx]
-                    if (old.expectedFileSize != f.length()) {
-                        current[idx] = old.copy(expectedFileSize = f.length())
-                    }
-                    if (firstPath == null) firstPath = path
+                    newList.add(if (prev.expectedFileSize != f.length()) prev.copy(expectedFileSize = f.length()) else prev)
                 } else {
-                    current.add(
-                        VideoSettings(
-                            fileName = path,
-                            expectedFileSize = f.length(),
-                            page = 0
-                        )
-                    )
-                    existing[path] = current.size - 1
-                    toAdd.add(f)
-                    newPaths.add(path)
-                    if (firstPath == null) firstPath = path
+                    added++
+                    newList.add(VideoSettings(fileName = path, expectedFileSize = f.length(), page = 0))
                 }
+                newPaths.add(path)
+                if (firstPath == null) firstPath = path
             }
-            prefs.savePlaylistSettings(current)
-            if (newPaths.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                val batch = HashMap<String, Long>()
-                newPaths.forEachIndexed { i, p -> batch[p] = now + i }
-                AddedAtStore.putBatch(appContext, batch)
-            }
+            val removed = old.map { it.fileName }.filter { it !in seen }
+            if (removed.isNotEmpty()) AddedAtStore.removePaths(appContext, removed)
+            val now = System.currentTimeMillis()
+            val batch = HashMap<String, Long>()
+            newPaths.forEachIndexed { i, p -> batch[p] = now + i }
+            AddedAtStore.putBatch(appContext, batch)
+            prefs.savePlaylistSettings(newList)
+            // One active source only: forget all previously registered folders.
+            prefs.setRegisteredFolders(listOf(RegisteredFolder(folder.absolutePath, recursive)))
             sortStoredPlaylistLocked()
-            registerFolder(folder, recursive)
         }
         WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
         if (playFirst && firstPath != null) {
             playPath(firstPath, null, emit = true)
         }
         return AddResult(
-            added = toAdd.size,
+            added = added,
             alreadyPresent = already,
             totalFound = files.size,
             firstPath = firstPath,
@@ -268,40 +263,50 @@ class LibraryStore(context: Context) {
         )
     }
 
+    /**
+     * Replaces the whole playlist with [files] (one active source only). If no valid video
+     * is given the old playlist is left untouched.
+     */
     fun addFilesAndPlay(files: List<File>, playFirst: Boolean = true): AddResult {
+        val valid = files.filter { isVideoFile(it) }
+        if (valid.isEmpty()) return AddResult(0, 0, 0, null, "")
         var added = 0
         var already = 0
         var firstPath: String? = null
         synchronized(lock) {
-            val current = prefs.getPlaylistSettings().toMutableList()
-            AddedAtStore.ensureSeeded(appContext, current.map { it.fileName })
-            val existing = HashSet<String>()
-            current.forEach { existing.add(it.fileName) }
+            val old = prefs.getPlaylistSettings()
+            val oldMap = HashMap<String, VideoSettings>()
+            old.forEach { oldMap[it.fileName] = it }
+            val newList = ArrayList<VideoSettings>(valid.size)
+            val seen = HashSet<String>()
             val newPaths = ArrayList<String>()
-            for (f in files) {
-                if (!isVideoFile(f)) continue
+            for (f in valid) {
                 val path = f.absolutePath
-                if (existing.add(path)) {
-                    current.add(VideoSettings(fileName = path, expectedFileSize = f.length(), page = 0))
-                    newPaths.add(path)
-                    added++
-                } else {
+                if (!seen.add(path)) continue
+                val prev = oldMap[path]
+                if (prev != null) {
                     already++
+                    newList.add(if (prev.expectedFileSize != f.length()) prev.copy(expectedFileSize = f.length()) else prev)
+                } else {
+                    added++
+                    newList.add(VideoSettings(fileName = path, expectedFileSize = f.length(), page = 0))
                 }
+                newPaths.add(path)
                 if (firstPath == null) firstPath = path
             }
-            prefs.savePlaylistSettings(current)
-            if (newPaths.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                val batch = HashMap<String, Long>()
-                newPaths.forEachIndexed { i, p -> batch[p] = now + i }
-                AddedAtStore.putBatch(appContext, batch)
-            }
+            val removed = old.map { it.fileName }.filter { it !in seen }
+            if (removed.isNotEmpty()) AddedAtStore.removePaths(appContext, removed)
+            val now = System.currentTimeMillis()
+            val batch = HashMap<String, Long>()
+            newPaths.forEachIndexed { i, p -> batch[p] = now + i }
+            AddedAtStore.putBatch(appContext, batch)
+            prefs.savePlaylistSettings(newList)
+            prefs.setRegisteredFolders(emptyList())
             sortStoredPlaylistLocked()
         }
         WallpaperEventBus.emit(WallpaperEvent.PlaylistChanged)
         if (playFirst && firstPath != null) playPath(firstPath, null, emit = true)
-        return AddResult(added, already, files.size, firstPath, files.firstOrNull()?.parent ?: "")
+        return AddResult(added, already, valid.size, firstPath, valid.firstOrNull()?.parent ?: "")
     }
 
     /** Copies a content:// video into app-private external storage and adds it to the playlist. */

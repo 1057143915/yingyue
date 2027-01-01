@@ -1030,7 +1030,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     AppUtils.toast(
                         this@MainActivity,
-                        "已添加 ${res.added} 个视频（已存在 ${res.alreadyPresent} 个），开始播放第 1 个"
+                        "已设为壁纸：${res.totalFound} 个视频（覆盖旧列表），开始播放第 1 个"
                     )
                 }
                 folderFilter = folder.absolutePath

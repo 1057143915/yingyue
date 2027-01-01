@@ -237,7 +237,7 @@ class FolderBrowserActivity : AppCompatActivity() {
                     val label = if (recursive) "（含子文件夹）" else "（不含子文件夹）"
                     AppUtils.toast(
                         this@FolderBrowserActivity,
-                        "已加入${label} ${res.totalFound} 个视频，开始播放第 1 个"
+                        "已设为壁纸${label}：${res.totalFound} 个视频（覆盖旧列表）"
                     )
                     finish()
                 }
